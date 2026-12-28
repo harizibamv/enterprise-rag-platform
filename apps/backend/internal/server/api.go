@@ -1,0 +1,88 @@
+package server
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/redis/go-redis/v9"
+	"github.com/rs/zerolog"
+
+	"enterprise-rag-platform/backend/internal/config"
+	"enterprise-rag-platform/backend/internal/database"
+	"enterprise-rag-platform/backend/internal/handler"
+	"enterprise-rag-platform/backend/internal/lib/auth"
+	"enterprise-rag-platform/backend/internal/lib/blob"
+	"enterprise-rag-platform/backend/internal/lib/queue"
+	"enterprise-rag-platform/backend/internal/lib/ratelimit"
+	"enterprise-rag-platform/backend/internal/lib/telemetry"
+	"enterprise-rag-platform/backend/internal/middleware"
+	"enterprise-rag-platform/backend/internal/router"
+	"enterprise-rag-platform/backend/internal/service"
+)
+
+const readyTimeout = 2 * time.Second
+
+// Stores are the connections that every long-running mode shares.
+type Stores struct {
+	DB    *database.Database
+	Redis *redis.Client
+	Blobs *blob.Disk
+}
+
+// OpenStores needs PostgreSQL. Redis may be down, because every use of it has a fallback.
+func OpenStores(ctx context.Context, cfg *config.Config) (*Stores, error) {
+	db, err := database.New(ctx, cfg.Database)
+	if err != nil {
+		return nil, err
+	}
+	blobs, err := blob.NewDisk(cfg.Blob.Root)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &Stores{DB: db, Redis: queue.NewRedis(cfg.Redis), Blobs: blobs}, nil
+}
+
+func (s *Stores) Close(context.Context) error {
+	s.DB.Close()
+	if err := s.Redis.Close(); err != nil {
+		return fmt.Errorf("close redis: %w", err)
+	}
+	return s.Blobs.Close()
+}
+
+func (s *Stores) Health() *handler.Health {
+	return &handler.Health{Timeout: readyTimeout, Checks: []handler.Check{
+		{Name: "postgres", Required: true, Ping: s.DB.Pool.Ping},
+		{Name: "redis", Ping: func(ctx context.Context) error { return s.Redis.Ping(ctx).Err() }},
+	}}
+}
+
+// NewAPI builds the HTTP handler of the serving plane.
+func NewAPI(cfg *config.Config, s *Stores, verifier auth.Verifier, m *telemetry.Metrics, log zerolog.Logger) http.Handler {
+	identity := service.NewIdentity(s.DB)
+	return router.New(cfg, &middleware.Middleware{
+		Log: log, Metrics: m, Verifier: verifier, Resolver: identity,
+		Limiter: ratelimit.New(s.Redis, time.Now), Limits: cfg.Limits,
+	}, router.Handlers{
+		Health:    s.Health(),
+		Documents: &handler.Documents{Service: service.NewDocuments(s.DB, s.Blobs)},
+		Admin:     &handler.Admin{Identity: identity},
+	})
+}
+
+// NewOps serves metrics and health on an internal port, for the API and for every worker.
+func NewOps(s *Stores, m *telemetry.Metrics) http.Handler {
+	mux := http.NewServeMux()
+	health := router.Ops(s.Health())
+	mux.Handle("GET /metrics", promhttp.HandlerFor(m.Registry, promhttp.HandlerOpts{}))
+	mux.Handle("/", health)
+	return mux
+}
+
+func Address(port int) string { return net.JoinHostPort("", strconv.Itoa(port)) }

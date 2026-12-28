@@ -1,0 +1,25 @@
+version: "2"
+run:
+  timeout: 5m
+  build-tags: [integration, failure]
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - contextcheck
+    - errorlint
+    - gosec
+    - misspell
+    - nilerr
+    - noctx
+    - rowserrcheck
+    - sqlclosecheck
+    - unconvert
+    - unparam
+    - usestdlibvars
+  exclusions:
+    rules:
+      - path: _test\.go|internal/testing/
+        linters: [gosec, noctx, bodyclose, unparam, contextcheck]
+formatters:
+  enable: [gofmt]

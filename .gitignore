@@ -1,0 +1,8 @@
+# Work of Akshay Shinde (@ConsciousRide). Credited in the README, not redistributed.
+docs/architecture/*.jpg
+
+.env
+/data/
+apps/backend/data/
+apps/backend/bin/
+*.log

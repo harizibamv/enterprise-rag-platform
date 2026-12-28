@@ -1,0 +1,15 @@
+groups:
+  - name: rag
+    rules:
+      - alert: OutboxStuck
+        expr: rag_outbox_oldest_seconds > 60
+        for: 2m
+        annotations: { summary: "Committed work is not reaching the queue. See the runbook, section Outbox stuck." }
+      - alert: APIErrors
+        expr: sum(rate(rag_http_request_seconds_count{status=~"5.."}[5m])) > 0.05 * sum(rate(rag_http_request_seconds_count[5m]))
+        for: 5m
+        annotations: { summary: "More than 5% of requests fail. See the runbook, section API errors." }
+      - alert: RateLimiterWithoutRedis
+        expr: increase(rag_rate_limiter_fallback_total[5m]) > 0
+        for: 2m
+        annotations: { summary: "Redis is unreachable and limits are stricter. See the runbook, section Redis down." }

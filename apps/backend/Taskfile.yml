@@ -1,0 +1,41 @@
+version: "3"
+
+vars:
+  COMPOSE: docker compose -f ../../compose.yaml
+  GO_IMAGE: golang:1.27.5-bookworm
+
+tasks:
+  up:
+    desc: Build and start the stack
+    cmds: ["{{.COMPOSE}} up --build --detach --wait"]
+  down:
+    desc: Stop the stack and keep its data
+    cmds: ["{{.COMPOSE}} --profile models down"]
+
+  check:
+    desc: Every fast check, in parallel
+    deps: [fmt, vet, lint, build, test, vuln]
+  fmt:
+    cmds: ['test -z "$(gofmt -l cmd internal | tee /dev/stderr)"']
+  vet:
+    cmds: ["go vet ./...", "go vet -tags integration ./..."]
+  lint:
+    cmds: ["golangci-lint run ./..."]
+  build:
+    cmds: ["go build ./..."]
+  test:
+    cmds: ["go test ./..."]
+  vuln:
+    cmds: ["govulncheck ./..."]
+
+  test:integration:
+    desc: Tests against real PostgreSQL and Redis
+    cmds: ["go test -tags integration -count=1 -timeout 10m ./..."]
+  test:race:
+    desc: Race detector, with the integration tests
+    env: { CGO_ENABLED: "1" }
+    cmds: ["go test -race -tags integration -count=1 -timeout 15m ./..."]
+  test:linux:
+    desc: Unit tests with the race detector on Linux, including the signal test
+    cmds:
+      - docker run --rm -v "{{.ROOT_DIR}}:/src" -v rag-go-mod:/go/pkg/mod -v rag-go-build:/root/.cache/go-build -w /src {{.GO_IMAGE}} go test -race ./...

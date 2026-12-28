@@ -1,0 +1,94 @@
+name: enterprise-rag-platform
+
+x-app: &app
+  image: enterprise-rag-platform:local
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:size=128m,mode=1777"]
+  stop_grace_period: 40s
+  volumes: ["blobs:/data"]
+  environment: &env
+    RAG_ENV: local
+    RAG_DATABASE__HOST: postgres
+    RAG_DATABASE__PORT: "5432"
+    RAG_DATABASE__PASSWORD: ${RAG_DATABASE__PASSWORD:-local-app-password}
+    RAG_REDIS__ADDRESS: redis:6379
+    RAG_BLOB__ROOT: /data/blobs
+    RAG_AUTH__LOCAL_SECRET: ${RAG_AUTH__LOCAL_SECRET:-local-development-only-secret-0123456789}
+    RAG_TELEMETRY__OTLP_ENDPOINT: http://jaeger:4318
+  healthcheck: { test: ["CMD", "/rag", "health"], interval: 10s, timeout: 4s, retries: 6, start_period: 10s }
+  depends_on:
+    migrate: { condition: service_completed_successfully }
+    redis: { condition: service_healthy }
+
+services:
+  postgres:
+    image: pgvector/pgvector:1.0.0-pg18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: rag_owner
+      POSTGRES_PASSWORD: ${POSTGRES_OWNER_PASSWORD:-local-owner-password}
+      POSTGRES_DB: rag
+    command: >
+      postgres -c shared_buffers=768MB -c effective_cache_size=1536MB -c maintenance_work_mem=512MB
+      -c work_mem=16MB -c max_connections=120 -c max_wal_size=4GB -c random_page_cost=1.1
+      -c log_min_error_statement=panic -c log_parameter_max_length_on_error=0
+    shm_size: 640m
+    mem_limit: 2560m
+    ports: ["127.0.0.1:18610:5432"]
+    volumes: ["postgres:/var/lib/postgresql"]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U rag_owner -d rag -h 127.0.0.1"], interval: 5s, timeout: 3s, retries: 20 }
+
+  redis:
+    image: redis:8.6.10-alpine
+    restart: unless-stopped
+    # Queued tasks must not be evicted. Everything in Redis can be rebuilt from PostgreSQL.
+    command: redis-server --maxmemory 200mb --maxmemory-policy noeviction --appendonly no --save ""
+    mem_limit: 256m
+    ports: ["127.0.0.1:18611:6379"]
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 5s, timeout: 3s, retries: 20 }
+
+  migrate:
+    <<: *app
+    build: ./apps/backend
+    command: migrate
+    restart: "no"
+    healthcheck: { disable: true }
+    mem_limit: 128m
+    environment:
+      <<: *env
+      RAG_DATABASE__OWNER_USER: rag_owner
+      RAG_DATABASE__OWNER_PASSWORD: ${POSTGRES_OWNER_PASSWORD:-local-owner-password}
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api:
+    <<: *app
+    command: api
+    mem_limit: 512m
+    ports: ["127.0.0.1:18600:18600", "127.0.0.1:18601:18601"]
+
+  worker-maintenance:
+    <<: *app
+    command: worker --role=maintenance
+    mem_limit: 128m
+
+  prometheus:
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    restart: unless-stopped
+    command: --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.retention.time=2d
+    mem_limit: 256m
+    ports: ["127.0.0.1:18620:9090"]
+    volumes: ["./deploy/prometheus:/etc/prometheus:ro"]
+
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0@sha256:3823829974ccfc2485d2e48b165579091f32295022ae80ca49704e2f4834116e
+    restart: unless-stopped
+    mem_limit: 256m
+    ports: ["127.0.0.1:18621:16686"]
+
+volumes:
+  postgres:
+  blobs:
