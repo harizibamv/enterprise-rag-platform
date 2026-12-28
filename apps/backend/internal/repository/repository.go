@@ -140,7 +140,7 @@ func AddVersion(ctx context.Context, tx pgx.Tx, tenant uuid.UUID, v NewVersion) 
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, tenant, v.Document, version, v.Hash, v.BlobKey, v.Filename, v.Size, model.StateDiscovered, telemetry.Inject(ctx)); err != nil {
 		return 0, err
 	}
-	return version, Enqueue(ctx, tx, model.QueueIngest, model.TopicIngest, model.Task{TenantID: tenant, DocumentID: v.Document, Version: version}, time.Time{})
+	return version, Enqueue(ctx, tx, model.QueueIngest, model.TopicIngest, model.Task{TenantID: tenant, DocumentID: v.Document, Version: version}, 0)
 }
 
 const documentColumns = `d.id, d.title, d.classification, d.active_version, d.latest_version, v.state, v.error_code, d.created_at, d.updated_at, d.created_by`
@@ -186,7 +186,7 @@ func SetACL(ctx context.Context, tx pgx.Tx, tenant, document uuid.UUID, set int6
 	if _, err := tx.Exec(ctx, "UPDATE documents SET acl_set_id = $3, classification = $4, acl_changed_at = now(), updated_at = now() WHERE tenant_id = $1 AND id = $2", tenant, document, set, classification); err != nil {
 		return err
 	}
-	return Enqueue(ctx, tx, model.QueueCritical, model.TopicPropagate, model.Task{TenantID: tenant, DocumentID: document}, time.Time{})
+	return Enqueue(ctx, tx, model.QueueCritical, model.TopicPropagate, model.Task{TenantID: tenant, DocumentID: document}, 0)
 }
 
 // DeleteDocument removes a document from every index in this transaction and queues blob removal.
@@ -201,11 +201,11 @@ func DeleteDocument(ctx context.Context, tx pgx.Tx, tenant, document uuid.UUID) 
 			return err
 		}
 	}
-	return Enqueue(ctx, tx, model.QueueCritical, model.TopicDelete, model.Task{TenantID: tenant, DocumentID: document}, time.Time{})
+	return Enqueue(ctx, tx, model.QueueCritical, model.TopicDelete, model.Task{TenantID: tenant, DocumentID: document}, 0)
 }
 
 // Enqueue writes to the outbox. The message exists only if the surrounding transaction commits.
-func Enqueue(ctx context.Context, tx pgx.Tx, queue, topic string, task model.Task, runAt time.Time) error {
+func Enqueue(ctx context.Context, tx pgx.Tx, queue, topic string, task model.Task, delay time.Duration) error {
 	task.Schema = 1
 	if task.TraceParent == "" {
 		task.TraceParent = telemetry.Inject(ctx)
@@ -214,11 +214,7 @@ func Enqueue(ctx context.Context, tx pgx.Tx, queue, topic string, task model.Tas
 	if err != nil {
 		return fmt.Errorf("encode task: %w", err)
 	}
-	var at *time.Time
-	if !runAt.IsZero() {
-		at = &runAt
-	}
-	_, err = tx.Exec(ctx, "INSERT INTO outbox (tenant_id, queue, topic, payload, run_at) VALUES ($1, $2, $3, $4, coalesce($5, now()))", task.TenantID, queue, topic, payload, at)
+	_, err = tx.Exec(ctx, "INSERT INTO outbox (tenant_id, queue, topic, payload, run_at) VALUES ($1, $2, $3, $4, now() + $5::interval)", task.TenantID, queue, topic, payload, delay)
 	return err
 }
 

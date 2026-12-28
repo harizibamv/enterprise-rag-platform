@@ -8,6 +8,9 @@ tasks:
   up:
     desc: Build and start the stack
     cmds: ["{{.COMPOSE}} up --build --detach --wait"]
+  seed:
+    desc: Create the demo company, its users and documents
+    cmds: ["{{.COMPOSE}} run --rm seed"]
   down:
     desc: Stop the stack and keep its data
     cmds: ["{{.COMPOSE}} --profile models down"]

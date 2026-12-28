@@ -283,11 +283,16 @@ func (s *Documents) List(ctx context.Context, u model.User, before uuid.UUID, li
 		page.Items, err = repository.ReadableDocuments(ctx, tx, u, sets, before, limit+1)
 		return err
 	})
+	paginate(&page, limit)
+	return page, err
+}
+
+// paginate cuts the extra row that shows whether another page exists.
+func paginate(page *model.Page[model.Document], limit int) {
 	if len(page.Items) > limit {
 		page.Items = page.Items[:limit]
 		page.NextCursor = page.Items[limit-1].ID.String()
 	}
-	return page, err
 }
 
 // Open returns an original file, so that a citation can be checked against its source.

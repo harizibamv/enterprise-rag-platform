@@ -5,6 +5,18 @@ groups:
         expr: rag_outbox_oldest_seconds > 60
         for: 2m
         annotations: { summary: "Committed work is not reaching the queue. See the runbook, section Outbox stuck." }
+      - alert: DeadLetters
+        expr: rag_dead_letters > 0
+        for: 5m
+        annotations: { summary: "Documents failed ingestion. See the runbook, section Dead letters." }
+      - alert: SlowIngestion
+        expr: histogram_quantile(0.95, sum by (le) (rate(rag_ingest_lag_seconds_bucket[15m]))) > 300
+        for: 10m
+        annotations: { summary: "New documents take more than 5 minutes to become searchable. See the runbook, section Slow ingestion." }
+      - alert: SourceSyncStopped
+        expr: increase(rag_source_sync_failures_total[10m]) > 0
+        for: 5m
+        annotations: { summary: "A source cannot be listed, or too many documents disappeared. See the runbook, section Source sync stopped." }
       - alert: APIErrors
         expr: sum(rate(rag_http_request_seconds_count{status=~"5.."}[5m])) > 0.05 * sum(rate(rag_http_request_seconds_count[5m]))
         for: 5m

@@ -200,6 +200,15 @@ func (h *Documents) Delete(ctx context.Context, u model.User, req *idRequest) (a
 	return nil, h.Service.Delete(ctx, u, uuid.MustParse(req.ID))
 }
 
+func (h *Documents) Failures(ctx context.Context, u model.User, req *listRequest) (model.Page[model.Document], error) {
+	before, limit := req.page()
+	return h.Service.Failures(ctx, u, before, limit)
+}
+
+func (h *Documents) Retry(ctx context.Context, u model.User, req *idRequest) (any, error) {
+	return nil, h.Service.Retry(ctx, u, uuid.MustParse(req.ID))
+}
+
 // File always downloads. An uploaded HTML file must not run on this origin.
 func (h *Documents) File(c echo.Context) error {
 	req := new(fileRequest)

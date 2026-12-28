@@ -16,6 +16,8 @@ x-app: &app
     RAG_DATABASE__PASSWORD: ${RAG_DATABASE__PASSWORD:-local-app-password}
     RAG_REDIS__ADDRESS: redis:6379
     RAG_BLOB__ROOT: /data/blobs
+    RAG_INGEST__WATCH_ROOT: /data/watch
+    RAG_INGEST__CONCURRENCY: "4"
     RAG_AUTH__LOCAL_SECRET: ${RAG_AUTH__LOCAL_SECRET:-local-development-only-secret-0123456789}
     RAG_TELEMETRY__OTLP_ENDPOINT: http://jaeger:4318
   healthcheck: { test: ["CMD", "/rag", "health"], interval: 10s, timeout: 4s, retries: 6, start_period: 10s }
@@ -74,6 +76,29 @@ services:
     <<: *app
     command: worker --role=maintenance
     mem_limit: 128m
+
+  worker-ingest:
+    <<: *app
+    command: worker --role=ingest
+    mem_limit: 512m
+
+  worker-embed:
+    <<: *app
+    command: worker --role=embed
+    mem_limit: 256m
+
+  # Run with: task seed
+  seed:
+    <<: *app
+    profiles: [tools]
+    command: seed
+    restart: "no"
+    healthcheck: { disable: true }
+    mem_limit: 128m
+    environment:
+      <<: *env
+      RAG_DATABASE__OWNER_USER: rag_owner
+      RAG_DATABASE__OWNER_PASSWORD: ${POSTGRES_OWNER_PASSWORD:-local-owner-password}
 
   prometheus:
     image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c

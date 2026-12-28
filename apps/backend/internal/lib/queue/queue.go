@@ -28,7 +28,7 @@ const (
 // NewRedis applies short timeouts, because every use of Redis has a fallback.
 func NewRedis(cfg config.Redis) *redis.Client {
 	return redis.NewClient(&redis.Options{
-		Addr: cfg.Address, Password: cfg.Password,
+		Addr: cfg.Address, Password: cfg.Password, DB: cfg.DB,
 		DialTimeout: time.Second, ReadTimeout: 2 * time.Second, WriteTimeout: 2 * time.Second, MaxRetries: 1,
 		ContextTimeoutEnabled: true,
 	})

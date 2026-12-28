@@ -64,6 +64,7 @@ type Redis struct {
 	// Address is host:port, not a URL.
 	Address  string `koanf:"address" validate:"required,hostname_port"`
 	Password string `koanf:"password"`
+	DB       int    `koanf:"db" validate:"min=0,max=15"`
 }
 
 type Auth struct {
@@ -103,6 +104,8 @@ type Ingest struct {
 	SyncInterval  time.Duration `koanf:"sync_interval" validate:"min=1s"`
 	ReconcileEach time.Duration `koanf:"reconcile_each" validate:"min=1s"`
 	WatchRoot     string        `koanf:"watch_root"`
+	// CrashAt makes a worker exit at a named point. It works only with RAG_ENV=test.
+	CrashAt string `koanf:"crash_at"`
 }
 
 type Retrieval struct {
@@ -117,8 +120,11 @@ type Retrieval struct {
 }
 
 type Embedding struct {
-	Provider string        `koanf:"provider" validate:"oneof=fake tei"`
-	URL      string        `koanf:"url"`
+	Provider string `koanf:"provider" validate:"oneof=fake tei"`
+	URL      string `koanf:"url"`
+	// Revision is the model commit that the local server must run.
+	Revision string        `koanf:"revision"`
+	Strategy string        `koanf:"strategy" validate:"oneof=structure-v1 fixed-v1"`
 	Batch    int           `koanf:"batch" validate:"min=1,max=256"`
 	Timeout  time.Duration `koanf:"timeout" validate:"min=10ms"`
 }
@@ -171,7 +177,7 @@ func Default() Config {
 			TopK: 50, FusedN: 40, ContextN: 8, ContextTokens: 3500, ExactThreshold: 20000, EFSearch: 100,
 			Timeout: 2 * time.Second, AnswerCacheTTL: time.Minute,
 		},
-		Embedding: Embedding{Provider: "fake", Batch: 32, Timeout: 10 * time.Second},
+		Embedding: Embedding{Provider: "fake", Strategy: "structure-v1", Batch: 32, Timeout: 10 * time.Second},
 		Rerank:    Rerank{Provider: "fake", Timeout: 2 * time.Second},
 		LLM: LLM{
 			Provider: "fake", Model: "claude-opus-5-6", Effort: "low", MaxOutputTokens: 4096,
@@ -215,6 +221,9 @@ func (c *Config) Validate() error {
 	if err := validator.New().Struct(c); err != nil {
 		return fmt.Errorf("invalid configuration: %w", err)
 	}
+	if c.Ingest.CrashAt != "" && c.Env != "test" {
+		return errors.New("RAG_INGEST__CRASH_AT is only for tests")
+	}
 	switch c.Auth.Provider {
 	case "local":
 		if c.Env == "production" {
@@ -231,8 +240,8 @@ func (c *Config) Validate() error {
 	if c.LLM.Provider == "anthropic" && c.LLM.AnthropicAPIKey == "" {
 		return errors.New("ANTHROPIC_API_KEY is required with the anthropic provider")
 	}
-	if c.Embedding.Provider == "tei" && c.Embedding.URL == "" {
-		return errors.New("RAG_EMBEDDING__URL is required with the tei provider")
+	if c.Embedding.Provider == "tei" && (c.Embedding.URL == "" || c.Embedding.Revision == "") {
+		return errors.New("RAG_EMBEDDING__URL and RAG_EMBEDDING__REVISION are required with the tei provider")
 	}
 	if c.Rerank.Provider == "tei" && c.Rerank.URL == "" {
 		return errors.New("RAG_RERANK__URL is required with the tei provider")

@@ -59,3 +59,25 @@ func Migrate(ctx context.Context, cfg config.Database) (from, to int32, err erro
 	}
 	return from, to, nil
 }
+
+// EnsureGeneration creates and activates the first index generation. It changes nothing when one is active.
+func EnsureGeneration(ctx context.Context, conn *pgx.Conn, embedModel, version string, dims int, strategy string) error {
+	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", GenerationLock); err != nil {
+			return err
+		}
+		var exists bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM index_generations WHERE status = 'active')").Scan(&exists); err != nil || exists {
+			return err
+		}
+		var id int64
+		if err := tx.QueryRow(ctx, "SELECT create_generation($1, $2, $3, $4)", embedModel, version, dims, strategy).Scan(&id); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, "UPDATE index_generations SET status = 'active', activated_at = now() WHERE id = $1", id)
+		return err
+	})
+}
+
+// GenerationLock is held shared while publishing and exclusively while switching generations.
+const GenerationLock int64 = 7241002

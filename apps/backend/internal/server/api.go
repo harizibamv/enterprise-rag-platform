@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"time"
 
@@ -17,6 +18,10 @@ import (
 	"enterprise-rag-platform/backend/internal/handler"
 	"enterprise-rag-platform/backend/internal/lib/auth"
 	"enterprise-rag-platform/backend/internal/lib/blob"
+	"enterprise-rag-platform/backend/internal/lib/connector"
+	"enterprise-rag-platform/backend/internal/lib/embed"
+	"enterprise-rag-platform/backend/internal/lib/guard"
+	"enterprise-rag-platform/backend/internal/lib/parse"
 	"enterprise-rag-platform/backend/internal/lib/queue"
 	"enterprise-rag-platform/backend/internal/lib/ratelimit"
 	"enterprise-rag-platform/backend/internal/lib/telemetry"
@@ -83,6 +88,39 @@ func NewOps(s *Stores, m *telemetry.Metrics) http.Handler {
 	mux.Handle("GET /metrics", promhttp.HandlerFor(m.Registry, promhttp.HandlerOpts{}))
 	mux.Handle("/", health)
 	return mux
+}
+
+// NewIngest builds the pipeline. Parsing runs in a child process unless configured inline.
+func NewIngest(cfg *config.Config, s *Stores, m *telemetry.Metrics, log zerolog.Logger) (*service.Ingest, error) {
+	self, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	parser := parse.Child(self, cfg.Ingest.ParseTimeout)
+	if cfg.Ingest.ParseInline {
+		parser = parse.Inline
+	}
+	embedders, _ := embed.FromConfig(cfg.Embedding)
+	in := &service.Ingest{
+		DB: s.DB, Blobs: s.Blobs, Parser: parser, Scanner: guard.TestFileScanner{}, Embedders: embedders,
+		Config: cfg.Ingest, Batch: cfg.Embedding.Batch, Metrics: m, Log: log,
+	}
+	if cfg.Ingest.CrashAt != "" {
+		in.Hook = func(point string) {
+			if point == cfg.Ingest.CrashAt {
+				os.Exit(137) // The same as a kill: nothing is flushed, released or rolled back.
+			}
+		}
+	}
+	return in, nil
+}
+
+// NewSync builds the watched-folder connector.
+func NewSync(cfg *config.Config, s *Stores, m *telemetry.Metrics, log zerolog.Logger) *service.Sync {
+	return &service.Sync{
+		DB: s.DB, Documents: service.NewDocuments(s.DB, s.Blobs), Metrics: m, Log: log,
+		Connector: &connector.Folder{Root: cfg.Ingest.WatchRoot, MaxSize: cfg.Limits.MaxUploadBytes, Now: time.Now},
+	}
 }
 
 func Address(port int) string { return net.JoinHostPort("", strconv.Itoa(port)) }

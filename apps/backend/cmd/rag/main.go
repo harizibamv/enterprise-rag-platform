@@ -17,19 +17,27 @@ import (
 	"github.com/rs/zerolog"
 
 	"enterprise-rag-platform/backend/internal/config"
+	"enterprise-rag-platform/backend/internal/corpus"
 	"enterprise-rag-platform/backend/internal/database"
 	"enterprise-rag-platform/backend/internal/lib/auth"
+	"enterprise-rag-platform/backend/internal/lib/embed"
+	"enterprise-rag-platform/backend/internal/lib/parse"
 	"enterprise-rag-platform/backend/internal/lib/queue"
 	"enterprise-rag-platform/backend/internal/lib/telemetry"
+	"enterprise-rag-platform/backend/internal/repository"
 	"enterprise-rag-platform/backend/internal/server"
+	"enterprise-rag-platform/backend/internal/service"
 )
 
 const usage = `usage: rag <mode>
 
   api                         serve HTTP
-  worker --role=maintenance   run background work
+  worker --role=ROLE          run background work: ingest, embed or maintenance
   migrate                     apply database migrations
   token --org=ORG --sub=USER  print a local development token
+  seed                        create the demo company, users and documents
+  corpus --out=DIR            write the synthetic documents to a folder
+  parse FILENAME              internal: parse standard input
   health                      exit 0 when the local process is ready`
 
 // Containers are stopped with SIGTERM, terminals with an interrupt.
@@ -49,6 +57,10 @@ func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
+	// This mode handles hostile files, so it starts without configuration or secrets.
+	if args[0] == "parse" && len(args) == 2 {
+		os.Exit(parse.ChildMain(args[1], os.Stdin, os.Stdout))
+	}
 	cfg, err := config.Load(os.Environ, os.Getenv)
 	if err != nil {
 		return err
@@ -56,6 +68,7 @@ func run(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	role := flags.String("role", "", "worker role")
 	org := flags.String("org", "", "organisation")
+	out := flags.String("out", "", "output folder")
 	sub := flags.String("sub", "", "subject")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
@@ -65,16 +78,20 @@ func run(ctx context.Context, args []string) error {
 	case "api":
 		return serve(ctx, cfg, "api")
 	case "worker":
-		if *role != "maintenance" {
+		if _, ok := queue.Roles[*role]; !ok && *role != "maintenance" {
 			return fmt.Errorf("unknown worker role %q", *role)
 		}
 		return serve(ctx, cfg, *role)
 	case "migrate":
-		from, to, err := database.Migrate(ctx, cfg.Database)
-		if err == nil {
-			log.Info().Int32("from", from).Int32("to", to).Msg("schema migrated")
+		return migrate(ctx, cfg, log)
+	case "seed":
+		return seed(ctx, cfg)
+	case "corpus":
+		if *out == "" {
+			return errors.New("--out is required")
 		}
-		return err
+		docs, _ := corpus.Generate()
+		return corpus.Write(*out, docs)
 	case "token":
 		local, err := auth.NewLocal(cfg.Env, cfg.Auth.LocalSecret, cfg.Auth.LocalTokenTTL, time.Now)
 		if err != nil {
@@ -90,6 +107,21 @@ func run(ctx context.Context, args []string) error {
 	default:
 		return errors.New(usage)
 	}
+}
+
+func migrate(ctx context.Context, cfg *config.Config, log zerolog.Logger) error {
+	from, to, err := database.Migrate(ctx, cfg.Database)
+	if err != nil {
+		return err
+	}
+	log.Info().Int32("from", from).Int32("to", to).Msg("schema migrated")
+	conn, err := database.OwnerConn(ctx, cfg.Database)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	_, info := embed.FromConfig(cfg.Embedding)
+	return database.EnsureGeneration(ctx, conn, info.Model, info.Version, info.Dims, cfg.Embedding.Strategy)
 }
 
 func checkHealth(ctx context.Context, port int) error {
@@ -145,8 +177,20 @@ func serve(ctx context.Context, cfg *config.Config, mode string) error {
 		}
 		apiErrs = api.Errs
 		steps = append(steps, server.Step{Name: "http", Stop: api.Stop})
-	case "maintenance":
-		steps = append(steps, server.Step{Name: "maintenance", Stop: startMaintenance(ctx, stores, metrics, log)})
+	default:
+		ingest, err := server.NewIngest(cfg, stores, metrics, log)
+		if err != nil {
+			return fail(err)
+		}
+		if mode == "maintenance" {
+			steps = append(steps, server.Step{Name: mode, Stop: startMaintenance(ctx, cfg, stores, ingest, metrics, log)})
+			break
+		}
+		stop, err := queue.StartWorker(stores.Redis, mode, cfg.Ingest.Concurrency, cfg.Server.ShutdownTimeout*2/3, ingest.Handle, log)
+		if err != nil {
+			return fail(err)
+		}
+		steps = append(steps, server.Step{Name: mode, Stop: stop})
 	}
 	ops, err := server.StartHTTP(ctx, server.Address(cfg.Server.MetricsPort), server.NewOps(stores, metrics), 10*time.Second, 10*time.Second, time.Minute)
 	if err != nil {
@@ -168,7 +212,7 @@ func serve(ctx context.Context, cfg *config.Config, mode string) error {
 }
 
 // startMaintenance runs the outbox relay and the periodic jobs, and returns a function that drains them.
-func startMaintenance(parent context.Context, s *server.Stores, m *telemetry.Metrics, log zerolog.Logger) func(context.Context) error {
+func startMaintenance(parent context.Context, cfg *config.Config, s *server.Stores, ingest *service.Ingest, m *telemetry.Metrics, log zerolog.Logger) func(context.Context) error {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(parent)) // Stops in shutdown order, not on the signal.
 	relay := queue.NewRelay(s.DB, s.Redis, m, log)
 	var wg sync.WaitGroup
@@ -190,6 +234,19 @@ func startMaintenance(parent context.Context, s *server.Stores, m *telemetry.Met
 		})
 	}
 	every(5*time.Second, "outbox_stats", relay.Observe)
+	every(max(time.Second, cfg.Ingest.SweepAfter/4), "sweep", ingest.Sweep)
+	if cfg.Ingest.WatchRoot != "" {
+		sync := server.NewSync(cfg, s, m, log)
+		every(cfg.Ingest.SyncInterval, "source_sync", func(ctx context.Context) error {
+			return service.EachTenant(ctx, s.DB, func(t repository.Tenant) error {
+				res, err := sync.Run(ctx, t)
+				if res.Created+res.Updated+res.Permissions+res.Deleted > 0 {
+					log.Info().Str("tenant_id", t.ID.String()).Int("created", res.Created).Int("updated", res.Updated).Int("permissions", res.Permissions).Int("deleted", res.Deleted).Msg("source synchronised")
+				}
+				return err
+			})
+		})
+	}
 	every(time.Hour, "partitions", func(ctx context.Context) error {
 		_, err := s.DB.Pool.Exec(ctx, "SELECT maintain_partitions(now())")
 		return err

@@ -119,6 +119,7 @@ type Metrics struct {
 	DeadLetters       prometheus.Gauge
 	Flagged           prometheus.Counter
 	SourceLastSuccess *prometheus.GaugeVec
+	SourceStopped     *prometheus.CounterVec
 }
 
 func NewMetrics() *Metrics {
@@ -157,5 +158,6 @@ func NewMetrics() *Metrics {
 		DeadLetters:       f.NewGauge(prometheus.GaugeOpts{Name: "rag_dead_letters", Help: "Document versions in FAILED."}),
 		Flagged:           f.NewCounter(counter("rag_injection_flagged_total", "Chunks flagged as possible prompt injection.")),
 		SourceLastSuccess: f.NewGaugeVec(prometheus.GaugeOpts{Name: "rag_source_last_success_timestamp", Help: "Last successful sync, Unix seconds."}, []string{"kind"}),
+		SourceStopped:     f.NewCounterVec(counter("rag_source_sync_failures_total", "Syncs that stopped without applying deletions."), []string{"reason"}),
 	}
 }

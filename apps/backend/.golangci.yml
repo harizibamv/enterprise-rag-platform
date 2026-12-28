@@ -19,6 +19,10 @@ linters:
     - usestdlibvars
   exclusions:
     rules:
+      # gosec reads the field name "Passage" as "pass" and reports a password.
+      - path: internal/corpus/
+        linters: [gosec]
+        text: G101
       - path: _test\.go|internal/testing/
         linters: [gosec, noctx, bodyclose, unparam, contextcheck]
 formatters:

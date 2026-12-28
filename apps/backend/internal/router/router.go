@@ -48,6 +48,8 @@ func New(cfg *config.Config, mw *middleware.Middleware, h Handlers) *echo.Echo {
 	api.PUT("/documents/:id/acl", handler.JSON(http.StatusNoContent, h.Documents.SetACL), small)
 	api.GET("/documents/:id/versions/:version/file", h.Documents.File)
 
+	api.GET("/admin/failures", handler.JSON(http.StatusOK, h.Documents.Failures))
+	api.POST("/admin/failures/:id/retry", handler.JSON(http.StatusNoContent, h.Documents.Retry), small)
 	api.PUT("/admin/groups/:id/members/:user", handler.JSON(http.StatusNoContent, h.Admin.SetMember(true)), small)
 	api.DELETE("/admin/groups/:id/members/:user", handler.JSON(http.StatusNoContent, h.Admin.SetMember(false)), small)
 	return e

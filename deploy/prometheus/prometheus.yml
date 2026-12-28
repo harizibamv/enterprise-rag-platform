@@ -4,4 +4,4 @@ rule_files: [alerts.yml]
 scrape_configs:
   - job_name: rag
     static_configs:
-      - targets: ["api:18601", "worker-maintenance:18601"]
+      - targets: ["api:18601", "worker-maintenance:18601", "worker-ingest:18601", "worker-embed:18601"]
