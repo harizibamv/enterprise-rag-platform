@@ -39,6 +39,8 @@ const usage = `usage: rag <mode>
   seed                        create the demo company, users and documents
   eval [--generation=N]       measure retrieval on the demo questions
   index --action=ACTION       manage index generations: list, create, activate or retire
+  demo --api=URL              show permissions, updates and honest replies on the demo company
+  load --action=ACTION        test under load: fill or ask
   corpus --out=DIR            write the synthetic documents to a folder
   parse FILENAME              internal: parse standard input
   health                      exit 0 when the local process is ready`
@@ -76,6 +78,13 @@ func run(ctx context.Context, args []string) error {
 	strategy := flags.String("strategy", "", "chunking strategy")
 	generation := flags.Int64("generation", 0, "index generation")
 	asJSON := flags.Bool("json", false, "print JSON")
+	var opt loadOptions
+	flags.IntVar(&opt.Documents, "documents", 100, "documents to add")
+	flags.IntVar(&opt.PerMinute, "per-minute", 0, "documents per minute, 0 for no limit")
+	flags.IntVar(&opt.Rate, "rate", 0, "questions per second")
+	flags.DurationVar(&opt.Duration, "duration", time.Minute, "length of the test")
+	flags.StringVar(&opt.API, "api", "http://localhost:18600", "address of the API")
+	flags.StringVar(&opt.Metrics, "metrics", "http://localhost:18601/metrics", "metrics of the API")
 	sub := flags.String("sub", "", "subject")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
@@ -97,6 +106,10 @@ func run(ctx context.Context, args []string) error {
 		return evaluate(ctx, cfg, *generation, *asJSON, os.Stdout)
 	case "index":
 		return index(ctx, cfg, *action, *strategy, *generation, os.Stdout)
+	case "demo":
+		return demo(ctx, cfg, opt.API, os.Stdout)
+	case "load":
+		return load(ctx, cfg, *action, opt, os.Stdout)
 	case "corpus":
 		if *out == "" {
 			return errors.New("--out is required")

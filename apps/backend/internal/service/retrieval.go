@@ -67,6 +67,12 @@ type PostgresIndex struct {
 
 	mu     sync.Mutex
 	counts map[[32]byte]cachedCount
+	words  map[int64]cachedWords
+}
+
+type cachedWords struct {
+	chunks map[string]float64
+	until  time.Time
 }
 
 type cachedCount struct {
@@ -82,7 +88,15 @@ func (p *PostgresIndex) Search(ctx context.Context, q SearchQuery) (vector, keyw
 	}
 	byKeyword := func(ctx context.Context, tx pgx.Tx) (err error) {
 		defer p.time("keyword")()
-		keyword, err = repository.SearchKeyword(ctx, tx, q.Generation, q.Filter, q.Text, q.Limit)
+		words, err := repository.Lexemes(ctx, tx, q.Text)
+		if err != nil {
+			return err
+		}
+		common, err := p.common(ctx, tx, q.Generation)
+		if err != nil {
+			return err
+		}
+		keyword, err = repository.SearchKeyword(ctx, tx, q.Generation, q.Filter, selective(words, common, p.Config.KeywordRows), q.Limit)
 		return err
 	}
 	one := func(fn func(context.Context, pgx.Tx) error) error {
@@ -120,6 +134,43 @@ func (p *PostgresIndex) vector(ctx context.Context, tx pgx.Tx, q SearchQuery) ([
 	}
 	p.Metrics.VectorPlan.WithLabelValues("exact").Inc()
 	return repository.SearchExact(ctx, tx, q.Generation, q.Filter, q.Vector, q.Limit)
+}
+
+// common returns how many chunks contain each common word. The numbers change slowly.
+func (p *PostgresIndex) common(ctx context.Context, tx pgx.Tx, g repository.Generation) (map[string]float64, error) {
+	p.mu.Lock()
+	known, ok := p.words[g.ID]
+	p.mu.Unlock()
+	if ok && p.Now().Before(known.until) {
+		return known.chunks, nil
+	}
+	chunks, err := repository.CommonLexemes(ctx, tx, g)
+	if err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.words == nil {
+		p.words = map[int64]cachedWords{}
+	}
+	p.words[g.ID] = cachedWords{chunks, p.Now().Add(wordsTTL)}
+	return chunks, nil
+}
+
+// selective keeps the rarest words, as long as together they occur in at most limit chunks. The
+// rarest word always stays. A small index is below the limit, so there every word counts.
+func selective(words []string, common map[string]float64, limit int) []string {
+	words = slices.Clone(words)
+	slices.SortFunc(words, func(a, b string) int {
+		return cmp.Or(cmp.Compare(common[a], common[b]), cmp.Compare(a, b))
+	})
+	sum := 0.0
+	for i, w := range words {
+		if sum += common[w]; i > 0 && sum > float64(limit) {
+			return words[:i]
+		}
+	}
+	return words
 }
 
 // readable is remembered for a minute. It only chooses a plan and never decides access.
@@ -313,6 +364,9 @@ func (r *Retriever) Retrieve(ctx context.Context, u model.User, question string,
 	}
 	return out, nil
 }
+
+// wordsTTL is the age at which word statistics are read again.
+const wordsTTL = 5 * time.Minute
 
 // vectorTTL is short because the queues share this Redis, which refuses writes when it is full.
 const vectorTTL = time.Hour

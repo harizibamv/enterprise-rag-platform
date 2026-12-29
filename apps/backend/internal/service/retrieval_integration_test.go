@@ -313,7 +313,7 @@ func TestSearchPlansOnPinnedVersions(t *testing.T) {
 
 	before := scans("gin")
 	require.Len(t, run([]int64{wide}, func(ctx context.Context, tx pgx.Tx, f repository.Filter) ([]repository.Hit, error) {
-		return repository.SearchKeyword(ctx, tx, gen, f, "common300", 50)
+		return repository.SearchKeyword(ctx, tx, gen, f, []string{"common300"}, 50)
 	}), rows/words)
 	require.Greater(t, scans("gin"), before, "keyword search must use its index")
 

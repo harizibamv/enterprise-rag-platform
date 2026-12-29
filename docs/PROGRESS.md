@@ -7,7 +7,7 @@
 | 3. Retrieval | built and tested with the fake models, 2026-12-29; evaluation with the real local models still open |
 | 4. Answers | built and tested with the fake model, 2026-12-29; no call to the real Claude API has been made |
 | 5. Freshness and safety | done, 2026-12-29 |
-| 6. Proof | not started |
+| 6. Proof | failure suite, demo, load tests, runbook and README done, 2026-12-29; still open: load steps up to the limit, and evaluation with the real local models |
 
 ## Rules and their tests
 
@@ -60,6 +60,7 @@ Of the ten further findings in `DESIGN.md` section 12, the documentation page (1
 
 - After a model switch the old index keeps receiving updates, so switching back needs no rebuild. It is removed with `rag index --action=retire`, not automatically after 7 days.
 - Question vectors are cached for 1 hour, not 24. The queues share this Redis, which refuses writes when it is full. Production should use a separate Redis for caches.
+- Keyword search leaves out words that match more than 10,000 chunks together. Without this, questions failed at 50 per second with 300,000 chunks. See `RESULTS.md`.
 - Reconciliation deletes files without a version only when two runs in a row find them, and never when they are more than 20 and more than 30% of the files.
 - Deleting a document also removes the text of stored answers that used it.
 - Feedback expires with its conversation after 90 days, not after 1 year. Unused permission sets are not removed yet.

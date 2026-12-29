@@ -11,6 +11,15 @@ tasks:
   seed:
     desc: Create the demo company, its users and documents
     cmds: ["{{.COMPOSE}} run --rm seed"]
+  demo:
+    desc: Show the main promises on the running stack
+    cmds: ["{{.COMPOSE}} run --rm seed", "{{.COMPOSE}} run --rm seed demo --api=http://api:18600"]
+  load:fill:
+    desc: "Add synthetic documents through the pipeline, for example: task load:fill -- --documents=1000"
+    cmds: ["{{.COMPOSE}} run --rm seed load --action=fill {{.CLI_ARGS}}"]
+  load:ask:
+    desc: "Ask questions at a fixed rate, for example: task load:ask -- --rate=50 --duration=10m"
+    cmds: ["{{.COMPOSE}} run --rm seed load --action=ask --api=http://api:18600 --metrics=http://api:18601/metrics {{.CLI_ARGS}}"]
   models:
     desc: Start the stack with the local embedding and reranking models
     env:
@@ -45,6 +54,10 @@ tasks:
   test:integration:
     desc: Tests against real PostgreSQL and Redis
     cmds: ["go test -tags integration -count=1 -timeout 10m ./..."]
+  test:failure:
+    desc: Kill workers, remove access, attack with documents, break each dependency, re-index under load
+    cmds:
+      - go test -tags integration -count=1 -v -timeout 10m -run "TestR5_WorkerKilled|TestR1_AccessRemoved|TestR3_|TestR4_|TestR6_|TestR8_|TestEachDependency|TestModelFailures|TestRetrievalFallbacks|TestBulkReindex|TestCacheWithoutRedis|TestOutbox|TestRetriesEnd|TestSuspicious|TestSweep" ./cmd/rag ./internal/service ./internal/server
   test:race:
     desc: Race detector, with the integration tests
     env: { CGO_ENABLED: "1" }
@@ -52,4 +65,4 @@ tasks:
   test:linux:
     desc: Unit tests with the race detector on Linux, including the signal test
     cmds:
-      - docker run --rm -v "{{.ROOT_DIR}}:/src" -v rag-go-mod:/go/pkg/mod -v rag-go-build:/root/.cache/go-build -w /src {{.GO_IMAGE}} go test -race ./...
+      - docker run --rm -v "{{.ROOT_DIR}}/../..:/src" -v rag-go-mod:/go/pkg/mod -v rag-go-build:/root/.cache/go-build -w /src/apps/backend {{.GO_IMAGE}} go test -race ./...

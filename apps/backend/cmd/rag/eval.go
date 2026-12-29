@@ -30,6 +30,7 @@ func evaluate(ctx context.Context, cfg *config.Config, only int64, asJSON bool, 
 	}
 	defer func() { _ = stores.Close(context.WithoutCancel(ctx)) }()
 	e := &service.Evaluator{DB: stores.DB, Retriever: server.NewRetriever(cfg, stores, telemetry.NewMetrics())}
+	e.Retriever.Cache = nil // Every method pays for its own question vector.
 	var generations []repository.Generation
 	if err := stores.DB.InSystem(log.WithContext(ctx), func(tx pgx.Tx) (err error) {
 		if e.Tenant, err = repository.TenantByExternalID(ctx, tx, demoTenant); err != nil {

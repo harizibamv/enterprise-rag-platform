@@ -16,7 +16,7 @@ Run from `apps/backend`.
 | `task test:race` | Race detector over unit and integration tests |
 | `task test:linux` | Unit tests on Linux, including the SIGTERM test |
 
-`task test:failure`, `eval`, `load` and `demo` arrive with their milestones.
+`task test:failure` runs the failure suite, `task eval` measures retrieval, `task load:fill` and `task load:ask` are the load tests, and `task demo` shows the main promises on the running stack.
 
 ## Layout
 

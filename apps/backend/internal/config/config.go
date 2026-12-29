@@ -115,6 +115,8 @@ type Retrieval struct {
 	ContextTokens  int `koanf:"context_tokens" validate:"min=100"`
 	ExactThreshold int `koanf:"exact_threshold" validate:"min=0"`
 	EFSearch       int `koanf:"ef_search" validate:"min=10,max=1000"`
+	// KeywordRows limits how many chunks keyword search ranks for one question.
+	KeywordRows int `koanf:"keyword_rows" validate:"min=100"`
 	// Below Low there is no answer. Below High the user is asked for detail. The two pairs belong
 	// to the cross-encoder and to word coverage, and were fitted on the evaluation questions.
 	CrossLow       float64       `koanf:"cross_low" validate:"min=0,max=1"`
@@ -180,7 +182,7 @@ func Default() Config {
 			SweepAfter: 5 * time.Minute, SyncInterval: 15 * time.Second, ReconcileEach: 5 * time.Minute,
 		},
 		Retrieval: Retrieval{
-			TopK: 50, FusedN: 40, ContextN: 8, ContextTokens: 3500, ExactThreshold: 20000, EFSearch: 100,
+			TopK: 50, FusedN: 40, ContextN: 8, ContextTokens: 3500, ExactThreshold: 20000, EFSearch: 100, KeywordRows: 10_000,
 			CrossLow: 0.02, CrossHigh: 0.2, CoverageLow: 0.3, CoverageHigh: 0.45,
 			Timeout: 2 * time.Second, AnswerCacheTTL: time.Minute,
 		},

@@ -60,12 +60,34 @@ func SearchHNSW(ctx context.Context, tx pgx.Tx, g Generation, f Filter, vector [
 		pgvector.NewHalfVector(vector), f.TenantID, f.ACLSets, f.Clearance, limit))
 }
 
-// SearchKeyword matches any word of the question and ranks by cover density (ts_rank_cd). This is
-// not BM25: it does not know how rare a word is in the collection.
-func SearchKeyword(ctx context.Context, tx pgx.Tx, g Generation, f Filter, question string, limit int) ([]Hit, error) {
+// Lexemes returns the search words of a question, without stop words and endings.
+func Lexemes(ctx context.Context, tx pgx.Tx, question string) (words []string, err error) {
+	err = tx.QueryRow(ctx, "SELECT tsvector_to_array(to_tsvector('english', $1))", question).Scan(&words)
+	return words, err
+}
+
+// CommonLexemes estimates how many chunks contain each common word.
+func CommonLexemes(ctx context.Context, tx pgx.Tx, g Generation) (map[string]float64, error) {
+	rows, err := tx.Query(ctx, "SELECT lexeme, chunks::float8 FROM common_lexemes($1)", g.ID)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]float64{}
+	var word string
+	var chunks float64
+	_, err = pgx.ForEachRow(rows, []any{&word, &chunks}, func() error { out[word] = chunks; return nil })
+	return out, err
+}
+
+// SearchKeyword matches any of the words and ranks by cover density (ts_rank_cd). This is not
+// BM25: it does not know how rare a word is in the collection.
+func SearchKeyword(ctx context.Context, tx pgx.Tx, g Generation, f Filter, words []string, limit int) ([]Hit, error) {
+	if len(words) == 0 {
+		return nil, nil
+	}
 	return hits(tx.Query(ctx, `SELECT s.chunk_id, s.document_id, s.version, s.score::float8
-		FROM (SELECT replace(plainto_tsquery('english', $2)::text, ' & ', ' | ')::tsquery AS q) t, search_keyword($1, t.q, $3, $4, $5) s
-		WHERE numnode(t.q) > 0 ORDER BY s.score DESC, s.chunk_id`, g.ID, question, f.ACLSets, f.Clearance, limit))
+		FROM (SELECT string_agg('''' || replace(replace(w, '\', '\\'), '''', '''''') || '''', ' | ')::tsquery AS q FROM unnest($2::text[]) w) t, search_keyword($1, t.q, $3, $4, $5) s
+		ORDER BY s.score DESC, s.chunk_id`, g.ID, words, f.ACLSets, f.Clearance, limit))
 }
 
 func hits(rows pgx.Rows, err error) ([]Hit, error) {

@@ -9,6 +9,14 @@ import (
 	"enterprise-rag-platform/backend/internal/repository"
 )
 
+func TestSelectiveKeepsTheRarestWords(t *testing.T) {
+	common := map[string]float64{"order": 9000, "refund": 4000, "city": 90_000}
+	require.Equal(t, []string{"zanzibar", "refund"}, selective([]string{"city", "order", "refund", "zanzibar"}, common, 10_000))
+	require.Equal(t, []string{"city"}, selective([]string{"city"}, common, 10_000), "one word always stays")
+	require.Len(t, selective([]string{"city", "order", "refund"}, common, 200_000), 3)
+	require.Empty(t, selective(nil, common, 10))
+}
+
 func TestFuse(t *testing.T) {
 	h := func(ids ...string) (out []repository.Hit) {
 		for _, id := range ids {
