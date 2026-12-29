@@ -44,7 +44,8 @@ func Conversations(ctx context.Context, tx pgx.Tx, u model.User, before uuid.UUI
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[model.Conversation])
 }
 
-// SaveMessage stores a finished turn and creates its conversation when needed.
+// SaveMessage stores a finished turn and creates its conversation when needed. The text is left out
+// when one of its documents was deleted while the answer was written.
 func SaveMessage(ctx context.Context, tx pgx.Tx, u model.User, conversation uuid.UUID, title string, m model.Message, traceID string) error {
 	citations, err := json.Marshal(m.Citations)
 	if err != nil {
@@ -55,7 +56,8 @@ func SaveMessage(ctx context.Context, tx pgx.Tx, u model.User, conversation uuid
 		return err
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO messages (tenant_id, id, conversation_id, user_id, question, standalone, answer, status, degraded, context_documents, citations, trace_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`, u.TenantID, m.ID, conversation, u.ID, m.Question, m.Standalone, m.Answer, m.Status, m.Degraded, m.ContextDocuments, citations, traceID)
+		SELECT $1, $2, $3, $4, $5, $6, CASE WHEN gone THEN '' ELSE $7::text END, $8, $9, $10::uuid[], CASE WHEN gone THEN '[]' ELSE $11::jsonb END, $12
+		FROM (SELECT EXISTS (SELECT 1 FROM documents WHERE tenant_id = $1 AND id = ANY($10::uuid[]) AND deleted_at IS NOT NULL) AS gone) x`, u.TenantID, m.ID, conversation, u.ID, m.Question, m.Standalone, m.Answer, m.Status, m.Degraded, m.ContextDocuments, citations, traceID)
 	return err
 }
 

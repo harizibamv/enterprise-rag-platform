@@ -6,21 +6,22 @@
 | 2. Ingestion | done, 2026-12-29 |
 | 3. Retrieval | built and tested with the fake models, 2026-12-29; evaluation with the real local models still open |
 | 4. Answers | built and tested with the fake model, 2026-12-29; no call to the real Claude API has been made |
-| 5. Freshness and safety | not started |
+| 5. Freshness and safety | done, 2026-12-29 |
 | 6. Proof | not started |
 
 ## Rules and their tests
 
 | Rule | Tests so far | Still missing |
 |---|---|---|
-| R1 | `TestR1_RowLevelSecurityIsolatesTenants`, `TestR1_EveryTenantTableHasRowLevelSecurity`, `TestR1_KeywordFunctionNeedsATenant`, `TestR1_RestrictedAndMissingDocumentsLookTheSame`, `TestR1_EvaluationHasNoLeaksAndKeepsQuality`, `TestR1_HistoryIsCheckedAgain` | cache |
+| R1 | `TestR1_RowLevelSecurityIsolatesTenants`, `TestR1_EveryTenantTableHasRowLevelSecurity`, `TestR1_KeywordFunctionNeedsATenant`, `TestR1_RestrictedAndMissingDocumentsLookTheSame`, `TestR1_EvaluationHasNoLeaksAndKeepsQuality`, `TestR1_HistoryIsCheckedAgain`, `TestR1_FiltersMatchTheReferenceRule`, `TestR1_AccessRemovedDuringRetrieval`, `TestR1_CachedAnswerIsRefusedAfterAccessIsLost` | |
 | R1 (sources) | `TestR1_BrokenPermissionFileHidesDocuments` | |
 | R5 | `TestR5_ParallelUploadsWithOneKeyCreateOneDocument`, `TestR5_EveryTaskTwiceAndConcurrently`, `TestR5_WorkerKilledAtEveryStageRecovers` | |
 | R2 | `TestR2_FilterDropsInventedMarkersAtEverySplit`, `TestR2_InventedCitationsNeverReachTheReader`, `TestR2_R7_AnswerEvaluation` | |
-| R6 | `TestR6_DocumentsCannotCloseTheEvidenceBlock` | a hijacked model |
+| R3 | `TestR3_DeletionReachesEveryStore`, `TestR3_ReconciliationRepairsEveryKindOfDamage`, `TestR3_LostDeleteTaskIsRepaired` | |
+| R4 | `TestR4_UpdatesNeverShowNoneOrTwoVersions` | |
+| R6 | `TestR6_DocumentsCannotCloseTheEvidenceBlock`, `TestR6_HijackedModelGainsNothing`, `TestR6_HostileCorpusDocuments` | |
 | R7 | `TestR7_NoEvidenceIsSaidTheSameWayForRestrictedAndMissing`, `TestR2_R7_AnswerEvaluation` | |
-| R8 | `TestR8_*` | switch during live questions |
-| R3, R4 | none | everything |
+| R8 | `TestR8_RegistryNeverSubstitutesAModel`, `TestR8_GenerationsNeverMix`, `TestR8_ModelSwitchDuringLiveQuestions` | |
 
 ## Boilerplate problems fixed
 
@@ -57,6 +58,12 @@ Of the ten further findings in `DESIGN.md` section 12, the documentation page (1
 - Refusal fallbacks of the Claude API are off. The cost cap assumes the price of one model, so a refusal returns the sources without a written answer.
 - History that contains earlier answers is never sent to an outside model, because those answers can quote confidential passages.
 
+- After a model switch the old index keeps receiving updates, so switching back needs no rebuild. It is removed with `rag index --action=retire`, not automatically after 7 days.
+- Question vectors are cached for 1 hour, not 24. The queues share this Redis, which refuses writes when it is full. Production should use a separate Redis for caches.
+- Reconciliation deletes files without a version only when two runs in a row find them, and never when they are more than 20 and more than 30% of the files.
+- Deleting a document also removes the text of stored answers that used it.
+- Feedback expires with its conversation after 90 days, not after 1 year. Unused permission sets are not removed yet.
+
 ## Evaluation with the fake models
 
 These figures catch regressions. They say nothing about real semantic search or a real model. 150 questions, 137 documents, 2026-12-29.
@@ -77,6 +84,8 @@ No restricted passage was returned in any run. On this corpus the simpler fixed 
 Answers with the extractive fake model: exact codes 12 of 12 correct, direct questions 41 of 53, follow-ups 3 of 4, paraphrases 7 of 56. None of the 12 unanswerable and 13 restricted questions got an answer. Paraphrases mostly end in "not found", because the fakes compare words and not meaning.
 
 ## Known limits
+
+- Only one real embedding model can be configured at a time. Moving from one real model to another needs a second address in the configuration first.
 
 - The confidence thresholds for word coverage were chosen by looking at the same questions that measure them. The cross-encoder thresholds are guesses until that model has been run.
 - `TestOutboxDeliversAfterRedisRecovers` failed once on 2026-12-29 on a heavily loaded machine, and milestone 2 was committed before that was noticed. It has passed in every run since. The error text was not kept, so the cause is unknown.

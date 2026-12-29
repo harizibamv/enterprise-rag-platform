@@ -123,6 +123,7 @@ const (
 	TopicPublish   = "doc.publish"
 	TopicDelete    = "doc.delete"
 	TopicPropagate = "acl.propagate"
+	TopicReindex   = "doc.reindex"
 
 	QueueCritical  = "critical"
 	QueueIngest    = "ingest"

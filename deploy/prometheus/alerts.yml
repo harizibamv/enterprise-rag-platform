@@ -13,6 +13,9 @@ groups:
         expr: histogram_quantile(0.95, sum by (le) (rate(rag_ingest_lag_seconds_bucket[15m]))) > 300
         for: 10m
         annotations: { summary: "New documents take more than 5 minutes to become searchable. See the runbook, section Slow ingestion." }
+      - alert: IndexDrift
+        expr: increase(rag_reconcile_drift_total[30m]) > 0
+        annotations: { summary: "Reconciliation found and repaired index differences. See the runbook, section Index drift." }
       - alert: SourceSyncStopped
         expr: increase(rag_source_sync_failures_total[10m]) > 0
         for: 5m

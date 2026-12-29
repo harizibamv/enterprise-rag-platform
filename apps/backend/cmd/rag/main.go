@@ -38,7 +38,7 @@ const usage = `usage: rag <mode>
   token --org=ORG --sub=USER  print a local development token
   seed                        create the demo company, users and documents
   eval [--generation=N]       measure retrieval on the demo questions
-  index --action=ACTION       manage index generations: list or create
+  index --action=ACTION       manage index generations: list, create, activate or retire
   corpus --out=DIR            write the synthetic documents to a folder
   parse FILENAME              internal: parse standard input
   health                      exit 0 when the local process is ready`
@@ -96,7 +96,7 @@ func run(ctx context.Context, args []string) error {
 	case "eval":
 		return evaluate(ctx, cfg, *generation, *asJSON, os.Stdout)
 	case "index":
-		return index(ctx, cfg, *action, *strategy, os.Stdout)
+		return index(ctx, cfg, *action, *strategy, *generation, os.Stdout)
 	case "corpus":
 		if *out == "" {
 			return errors.New("--out is required")
@@ -262,6 +262,12 @@ func startMaintenance(parent context.Context, cfg *config.Config, s *server.Stor
 			})
 		})
 	}
+	upkeep := &service.Maintenance{DB: s.DB, Blobs: s.Blobs, Metrics: m, Log: log}
+	every(cfg.Ingest.ReconcileEach, "reconcile", func(ctx context.Context) error {
+		_, err := upkeep.Reconcile(ctx)
+		return err
+	})
+	every(time.Hour, "retention", upkeep.Expire)
 	every(time.Hour, "partitions", func(ctx context.Context) error {
 		_, err := s.DB.Pool.Exec(ctx, "SELECT maintain_partitions(now())")
 		return err

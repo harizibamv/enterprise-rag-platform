@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -20,6 +21,7 @@ import (
 	"enterprise-rag-platform/backend/internal/config"
 	"enterprise-rag-platform/backend/internal/database"
 	"enterprise-rag-platform/backend/internal/lib/breaker"
+	"enterprise-rag-platform/backend/internal/lib/cache"
 	"enterprise-rag-platform/backend/internal/lib/embed"
 	"enterprise-rag-platform/backend/internal/lib/rerank"
 	"enterprise-rag-platform/backend/internal/lib/telemetry"
@@ -177,6 +179,8 @@ type Retriever struct {
 	reranker  rerank.Reranker
 	cfg       config.Retrieval
 	metrics   *telemetry.Metrics
+	// Cache is optional.
+	Cache *cache.Cache
 
 	embedBreaker, rerankBreaker *breaker.Breaker
 }
@@ -234,7 +238,7 @@ func (r *Retriever) Retrieve(ctx context.Context, u model.User, question string,
 	if !opt.SkipVector {
 		done = stage("embed")
 		var cause error
-		q.Vector, cause = r.embed(ctx, out.Generation, question)
+		q.Vector, cause = r.embed(ctx, u.TenantID, out.Generation, question)
 		done()
 		if cause != nil {
 			if ctx.Err() != nil {
@@ -310,13 +314,31 @@ func (r *Retriever) Retrieve(ctx context.Context, u model.User, question string,
 	return out, nil
 }
 
+// vectorTTL is short because the queues share this Redis, which refuses writes when it is full.
+const vectorTTL = time.Hour
+
 var errNothingSearched = errors.New("no search method is available")
 
-func (r *Retriever) embed(ctx context.Context, g repository.Generation, question string) (vector []float32, err error) {
+// embed keeps vectors for a while, because people repeat questions. The model is part of the key (R8).
+func (r *Retriever) embed(ctx context.Context, tenant uuid.UUID, g repository.Generation, question string) (vector []float32, err error) {
 	embedder, err := r.embedders.For(g.Info)
 	if err != nil {
 		return nil, err
 	}
+	key, err := cache.Key("vector", tenant, g.Info, question)
+	if err != nil {
+		return nil, err
+	}
+	if data, ok := r.Cache.Get(ctx, key); ok && json.Unmarshal(data, &vector) == nil && len(vector) == g.Info.Dims {
+		r.metrics.Cache.WithLabelValues("vector", "hit").Inc()
+		return vector, nil
+	}
+	r.metrics.Cache.WithLabelValues("vector", "miss").Inc()
+	defer func() {
+		if data, e := json.Marshal(vector); err == nil && e == nil {
+			r.Cache.Set(ctx, key, data, vectorTTL, tenant)
+		}
+	}()
 	ctx, cancel := context.WithTimeout(ctx, r.cfg.Timeout)
 	defer cancel()
 	err = r.embedBreaker.Do(func() error {

@@ -79,7 +79,7 @@ func evaluate(ctx context.Context, cfg *config.Config, only int64, asJSON bool, 
 func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
 
 // index manages generations. It needs the owner's credentials, because a generation is a partition.
-func index(ctx context.Context, cfg *config.Config, action, strategy string, out io.Writer) error {
+func index(ctx context.Context, cfg *config.Config, action, strategy string, generation int64, out io.Writer) error {
 	conn, err := database.OwnerConn(ctx, cfg.Database)
 	if err != nil {
 		return err
@@ -94,6 +94,10 @@ func index(ctx context.Context, cfg *config.Config, action, strategy string, out
 			}
 			return err
 		})
+	case "activate":
+		return repository.SwitchGeneration(ctx, conn, generation)
+	case "retire":
+		return repository.RetireGeneration(ctx, conn, generation)
 	case "create":
 		if strategy == "" {
 			strategy = cfg.Embedding.Strategy
@@ -106,5 +110,5 @@ func index(ctx context.Context, cfg *config.Config, action, strategy string, out
 		_, err := fmt.Fprintln(out, id)
 		return err
 	}
-	return errors.New("usage: rag index --action=list|create [--strategy=structure-v1|fixed-v1]")
+	return errors.New("usage: rag index --action=list|create [--strategy=structure-v1|fixed-v1]|activate --generation=N|retire --generation=N")
 }

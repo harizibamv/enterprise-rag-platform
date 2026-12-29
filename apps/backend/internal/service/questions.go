@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"enterprise-rag-platform/backend/internal/database"
 	"enterprise-rag-platform/backend/internal/errs"
 	"enterprise-rag-platform/backend/internal/lib/breaker"
+	"enterprise-rag-platform/backend/internal/lib/cache"
 	"enterprise-rag-platform/backend/internal/lib/guard"
 	"enterprise-rag-platform/backend/internal/lib/llm"
 	"enterprise-rag-platform/backend/internal/lib/rerank"
@@ -88,6 +91,8 @@ type Questions struct {
 	cfg       *config.Config
 	metrics   *telemetry.Metrics
 	breaker   *breaker.Breaker
+	// Cache is optional.
+	Cache *cache.Cache
 }
 
 func NewQuestions(db *database.Database, r *Retriever, p llm.Provider, cfg *config.Config, m *telemetry.Metrics, now func() time.Time) *Questions {
@@ -245,6 +250,14 @@ func (s *Questions) degrade(t *turn, component string) {
 }
 
 func (s *Questions) answer(ctx context.Context, u model.User, t *turn, history []model.Message) error {
+	key := ""
+	if len(history) == 0 && t.Standalone == t.Question { // Follow-ups depend on more than the question.
+		var hit bool
+		var err error
+		if key, hit, err = s.cached(ctx, u, t); err != nil || hit {
+			return err
+		}
+	}
 	found, err := s.retriever.Retrieve(ctx, u, t.Standalone, SearchOptions{})
 	if err != nil {
 		return err
@@ -287,7 +300,86 @@ func (s *Questions) answer(ctx context.Context, u model.User, t *turn, history [
 	for _, m := range history {
 		t.ContextDocuments = append(t.ContextDocuments, m.ContextDocuments...)
 	}
-	return s.generate(ctx, t, sources, history)
+	if err := s.generate(ctx, t, sources, history); err != nil {
+		return err
+	}
+	s.remember(ctx, u, t, key, sources)
+	return nil
+}
+
+type cachedAnswer struct {
+	Answer    string           `json:"answer"`
+	Citations []model.Citation `json:"citations"`
+	Chunks    []string         `json:"chunks"`
+}
+
+// cached serves a stored answer if every passage behind it is still current and readable by this
+// user. That check, and not the removal of cache entries, is what makes it safe (R1, R3, R4).
+func (s *Questions) cached(ctx context.Context, u model.User, t *turn) (key string, hit bool, err error) {
+	if s.Cache == nil || s.cfg.Retrieval.AnswerCacheTTL <= 0 {
+		return "", false, nil
+	}
+	if err := s.db.InTenant(ctx, u.TenantID, func(tx pgx.Tx) error {
+		sets, err := repository.ReadableACLSets(ctx, tx, u)
+		if err != nil {
+			return err
+		}
+		slices.Sort(sets)
+		g, err := repository.ActiveGeneration(ctx, tx)
+		if err != nil {
+			return err
+		}
+		key, err = cache.Key("answer", u.TenantID, sets, u.Clearance, g.ID, promptVersion, s.provider.Model(), t.Question)
+		return err
+	}); err != nil {
+		return "", false, err
+	}
+	var a cachedAnswer
+	if data, ok := s.Cache.Get(ctx, key); ok && json.Unmarshal(data, &a) != nil {
+		a.Chunks = nil // An unreadable entry is a miss.
+	}
+	if len(a.Chunks) == 0 {
+		s.metrics.Cache.WithLabelValues("answer", "miss").Inc()
+		return key, false, nil
+	}
+	var passages map[string]repository.Passage
+	if err := s.db.InTenant(ctx, u.TenantID, func(tx pgx.Tx) (err error) {
+		passages, err = repository.LoadPassages(ctx, tx, u, a.Chunks)
+		return err
+	}); err != nil {
+		return "", false, err
+	}
+	documents := []uuid.UUID{}
+	for _, id := range a.Chunks {
+		p, ok := passages[id]
+		if !ok || !p.Current {
+			s.metrics.Cache.WithLabelValues("answer", "refused").Inc()
+			return key, false, nil
+		}
+		documents = append(documents, p.DocumentID)
+	}
+	s.metrics.Cache.WithLabelValues("answer", "hit").Inc()
+	t.Status, t.ContextDocuments, t.detail = model.StatusAnswered, documents, map[string]any{"cache": "hit"}
+	t.say(a.Answer)
+	for _, c := range a.Citations {
+		t.Citations = append(t.Citations, c)
+		_ = t.emit(c)
+	}
+	return key, true, nil
+}
+
+// remember stores only complete answers with sources.
+func (s *Questions) remember(ctx context.Context, u model.User, t *turn, key string, sources []Source) {
+	if key == "" || t.Status != model.StatusAnswered || len(t.Degraded) > 0 || t.gone != nil {
+		return
+	}
+	a := cachedAnswer{Answer: t.text.String(), Citations: t.Citations}
+	for _, src := range sources {
+		a.Chunks = append(a.Chunks, src.ChunkID)
+	}
+	if data, err := json.Marshal(a); err == nil {
+		s.Cache.Set(ctx, key, data, s.cfg.Retrieval.AnswerCacheTTL, u.TenantID, t.ContextDocuments...)
+	}
 }
 
 func (s *Questions) sourcesOnly(t *turn, sources []Source, status, text string) {

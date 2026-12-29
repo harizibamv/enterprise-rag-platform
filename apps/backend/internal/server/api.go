@@ -18,6 +18,7 @@ import (
 	"enterprise-rag-platform/backend/internal/handler"
 	"enterprise-rag-platform/backend/internal/lib/auth"
 	"enterprise-rag-platform/backend/internal/lib/blob"
+	"enterprise-rag-platform/backend/internal/lib/cache"
 	"enterprise-rag-platform/backend/internal/lib/connector"
 	"enterprise-rag-platform/backend/internal/lib/embed"
 	"enterprise-rag-platform/backend/internal/lib/guard"
@@ -72,6 +73,8 @@ func (s *Stores) Health() *handler.Health {
 
 // NewAPI builds the HTTP handler of the serving plane.
 func NewAPI(cfg *config.Config, s *Stores, verifier auth.Verifier, provider llm.Provider, m *telemetry.Metrics, log zerolog.Logger) http.Handler {
+	questions := service.NewQuestions(s.DB, NewRetriever(cfg, s, m), provider, cfg, m, time.Now)
+	questions.Cache = cache.New(s.Redis, time.Now)
 	identity := service.NewIdentity(s.DB)
 	return router.New(cfg, &middleware.Middleware{
 		Log: log, Metrics: m, Verifier: verifier, Resolver: identity,
@@ -80,7 +83,7 @@ func NewAPI(cfg *config.Config, s *Stores, verifier auth.Verifier, provider llm.
 		Health:    s.Health(),
 		Documents: &handler.Documents{Service: service.NewDocuments(s.DB, s.Blobs)},
 		Admin:     &handler.Admin{Identity: identity},
-		Questions: &handler.Questions{Service: service.NewQuestions(s.DB, NewRetriever(cfg, s, m), provider, cfg, m, time.Now)},
+		Questions: &handler.Questions{Service: questions},
 	})
 }
 
@@ -97,7 +100,9 @@ func NewOps(s *Stores, m *telemetry.Metrics) http.Handler {
 func NewRetriever(cfg *config.Config, s *Stores, m *telemetry.Metrics) *service.Retriever {
 	embedders, _ := embed.FromConfig(cfg.Embedding)
 	index := &service.PostgresIndex{DB: s.DB, Config: cfg.Retrieval, Metrics: m, Now: time.Now}
-	return service.NewRetriever(s.DB, index, embedders, rerank.FromConfig(cfg.Rerank), cfg.Retrieval, m, time.Now)
+	r := service.NewRetriever(s.DB, index, embedders, rerank.FromConfig(cfg.Rerank), cfg.Retrieval, m, time.Now)
+	r.Cache = cache.New(s.Redis, time.Now)
+	return r
 }
 
 // NewIngest builds the pipeline. Parsing runs in a child process unless configured inline.
@@ -112,7 +117,7 @@ func NewIngest(cfg *config.Config, s *Stores, m *telemetry.Metrics, log zerolog.
 	}
 	embedders, _ := embed.FromConfig(cfg.Embedding)
 	in := &service.Ingest{
-		DB: s.DB, Blobs: s.Blobs, Parser: parser, Scanner: guard.TestFileScanner{}, Embedders: embedders,
+		DB: s.DB, Blobs: s.Blobs, Parser: parser, Scanner: guard.TestFileScanner{}, Embedders: embedders, Cache: cache.New(s.Redis, time.Now),
 		Config: cfg.Ingest, Batch: cfg.Embedding.Batch, Metrics: m, Log: log,
 	}
 	if cfg.Ingest.CrashAt != "" {

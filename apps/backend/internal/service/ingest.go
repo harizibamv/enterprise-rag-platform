@@ -19,6 +19,7 @@ import (
 	"enterprise-rag-platform/backend/internal/database"
 	"enterprise-rag-platform/backend/internal/errs"
 	"enterprise-rag-platform/backend/internal/lib/blob"
+	"enterprise-rag-platform/backend/internal/lib/cache"
 	"enterprise-rag-platform/backend/internal/lib/chunk"
 	"enterprise-rag-platform/backend/internal/lib/embed"
 	"enterprise-rag-platform/backend/internal/lib/guard"
@@ -44,6 +45,7 @@ type Ingest struct {
 	Parser    parse.Parser
 	Scanner   guard.Scanner
 	Embedders *embed.Registry
+	Cache     *cache.Cache
 	Config    config.Ingest
 	Batch     int
 	Metrics   *telemetry.Metrics
@@ -109,6 +111,8 @@ func (s *Ingest) Handle(ctx context.Context, topic string, t model.Task) (err er
 		return s.removeBlobs(ctx, t)
 	case model.TopicPropagate:
 		return s.propagate(ctx, t)
+	case model.TopicReindex:
+		return s.reindex(ctx, t)
 	case model.TopicPublish:
 		return s.attempt(ctx, t, model.StateEmbedding, func(ctx context.Context, _ repository.Version) error { return s.publish(ctx, t) })
 	}
@@ -424,12 +428,81 @@ func (s *Ingest) propagate(ctx context.Context, t model.Task) error {
 	return err
 }
 
+// reindex adds the live version of a document to every generation that lacks it. It fills new
+// generations and repairs damage. The document stays searchable meanwhile.
+func (s *Ingest) reindex(ctx context.Context, t model.Task) error {
+	generations, err := s.liveGenerations(ctx)
+	if err != nil {
+		return err
+	}
+	for _, g := range generations {
+		var needed bool
+		var v repository.Version
+		if err := s.DB.InTenant(ctx, t.TenantID, func(tx pgx.Tx) (err error) {
+			if needed, err = repository.IsIncomplete(ctx, tx, t, g); err == nil && needed {
+				v.BlobKey, v.Filename, err = repository.VersionBlob(ctx, tx, t.TenantID, t.DocumentID, t.Version)
+			}
+			return err
+		}); err != nil {
+			return err
+		}
+		if !needed {
+			continue
+		}
+		if err := s.fill(ctx, t, v, g); err != nil {
+			if code, permanent := classify(err); permanent { // Reconciliation keeps reporting the gap.
+				zerolog.Ctx(ctx).Error().Int64("generation_id", g.ID).Str("code", code).Msg("document cannot be indexed again")
+				continue
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Ingest) fill(ctx context.Context, t model.Task, v repository.Version, g repository.Generation) error {
+	save, err := s.chunk(ctx, t, v)
+	if errors.Is(err, blob.ErrNotFound) { // The parsed copy is lost, so make it again.
+		if _, err = s.parse(ctx, t, v); err == nil {
+			save, err = s.chunk(ctx, t, v)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if err := s.DB.InTenant(ctx, t.TenantID, func(tx pgx.Tx) error { return save(ctx, tx) }); err != nil {
+		return err
+	}
+	if err := s.embedFor(ctx, t, g); err != nil {
+		return err
+	}
+	return s.DB.InTenant(ctx, t.TenantID, func(tx pgx.Tx) error {
+		if err := repository.LockGenerationsShared(ctx, tx); err != nil {
+			return err
+		}
+		active, err := repository.LockDocument(ctx, tx, t.TenantID, t.DocumentID)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && active != t.Version {
+			return nil // Deleted or replaced meanwhile. The new version is indexed on its own.
+		}
+		if err != nil {
+			return err
+		}
+		_, err = repository.ReplaceEntries(ctx, tx, t, g)
+		return err
+	})
+}
+
+// removeBlobs finishes a deletion. The indexes were cleared by the delete transaction itself.
 func (s *Ingest) removeBlobs(ctx context.Context, t model.Task) error {
 	var keys []string
 	err := s.DB.InTenant(ctx, t.TenantID, func(tx pgx.Tx) (err error) {
+		if err := repository.ScrubMessages(ctx, tx, t.DocumentID); err != nil {
+			return err
+		}
 		keys, err = repository.DeletedBlobs(ctx, tx, t.TenantID, t.DocumentID)
 		return err
 	})
+	err = errors.Join(err, s.Cache.Drop(ctx, t.TenantID, t.DocumentID))
 	for _, key := range keys {
 		err = errors.Join(err, s.Blobs.Delete(ctx, key), s.Blobs.Delete(ctx, key+parsedSuffix))
 	}
