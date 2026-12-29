@@ -78,6 +78,7 @@ func newRig(t *testing.T) *rig {
 	r.user = model.User{TenantID: r.tenant.ID, ID: uuid.New(), Role: "admin", Clearance: 3, Groups: []string{"legal"}}
 	r.exec("INSERT INTO users (tenant_id, id, subject, role, clearance) VALUES ($1, $2, 'admin', 'admin', 3)", r.tenant.ID, r.user.ID)
 	r.exec("INSERT INTO groups VALUES ($1, 'legal')", r.tenant.ID)
+	r.exec("INSERT INTO group_members VALUES ($1, 'legal', $2)", r.tenant.ID, r.user.ID)
 	require.NoError(t, os.MkdirAll(filepath.Join(r.root, r.tenant.External), 0o750))
 	return r
 }

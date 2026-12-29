@@ -11,6 +11,17 @@ tasks:
   seed:
     desc: Create the demo company, its users and documents
     cmds: ["{{.COMPOSE}} run --rm seed"]
+  models:
+    desc: Start the stack with the local embedding and reranking models
+    env:
+      RAG_EMBEDDING__PROVIDER: tei
+      RAG_EMBEDDING__URL: http://embedder
+      RAG_RERANK__PROVIDER: tei
+      RAG_RERANK__URL: http://reranker
+    cmds: ["{{.COMPOSE}} --profile models up --build --detach --wait"]
+  eval:
+    desc: Measure retrieval on the demo questions
+    cmds: ["{{.COMPOSE}} run --rm api eval"]
   down:
     desc: Stop the stack and keep its data
     cmds: ["{{.COMPOSE}} --profile models down"]

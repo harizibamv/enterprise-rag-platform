@@ -20,6 +20,12 @@ x-app: &app
     RAG_INGEST__CONCURRENCY: "4"
     RAG_AUTH__LOCAL_SECRET: ${RAG_AUTH__LOCAL_SECRET:-local-development-only-secret-0123456789}
     RAG_TELEMETRY__OTLP_ENDPOINT: http://jaeger:4318
+    # "task models" turns on the local models.
+    RAG_EMBEDDING__PROVIDER: ${RAG_EMBEDDING__PROVIDER:-fake}
+    RAG_EMBEDDING__URL: ${RAG_EMBEDDING__URL:-}
+    RAG_EMBEDDING__REVISION: 5c38ec7c405ec4b44b94cc5a9bb96e735b38267a
+    RAG_RERANK__PROVIDER: ${RAG_RERANK__PROVIDER:-fake}
+    RAG_RERANK__URL: ${RAG_RERANK__URL:-}
   healthcheck: { test: ["CMD", "/rag", "health"], interval: 10s, timeout: 4s, retries: 6, start_period: 10s }
   depends_on:
     migrate: { condition: service_completed_successfully }
@@ -100,6 +106,22 @@ services:
       RAG_DATABASE__OWNER_USER: rag_owner
       RAG_DATABASE__OWNER_PASSWORD: ${POSTGRES_OWNER_PASSWORD:-local-owner-password}
 
+  # Optional local models: downloads about 250 MB once, then needs no network.
+  embedder: &tei
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.10.1
+    profiles: [models]
+    restart: unless-stopped
+    command: --model-id BAAI/bge-small-en-v1.5 --revision 5c38ec7c405ec4b44b94cc5a9bb96e735b38267a --max-client-batch-size 64 --port 80
+    mem_limit: 900m
+    volumes: ["models:/data"]
+    ports: ["127.0.0.1:18630:80"]
+    healthcheck: { test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/80'"], interval: 5s, timeout: 3s, retries: 60 }
+
+  reranker:
+    <<: *tei
+    command: --model-id cross-encoder/ms-marco-MiniLM-L6-v2 --revision 233902d25c440f23af6f7d6e94d2946bac0bee0a --max-client-batch-size 64 --port 80
+    ports: ["127.0.0.1:18631:80"]
+
   prometheus:
     image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
     restart: unless-stopped
@@ -117,3 +139,4 @@ services:
 volumes:
   postgres:
   blobs:
+  models:

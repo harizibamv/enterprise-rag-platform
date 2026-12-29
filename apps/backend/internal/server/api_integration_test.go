@@ -24,6 +24,7 @@ import (
 
 	"enterprise-rag-platform/backend/internal/config"
 	"enterprise-rag-platform/backend/internal/lib/auth"
+	"enterprise-rag-platform/backend/internal/lib/llm"
 	"enterprise-rag-platform/backend/internal/lib/queue"
 	"enterprise-rag-platform/backend/internal/lib/telemetry"
 	"enterprise-rag-platform/backend/internal/model"
@@ -67,7 +68,7 @@ func newEnv(t *testing.T, change func(*config.Config)) *env {
 	local, err := auth.NewLocal("test", cfg.Auth.LocalSecret, time.Hour, time.Now)
 	require.NoError(t, err)
 	logs := &syncBuffer{}
-	srv := httptest.NewServer(server.NewAPI(&cfg, stores, local, telemetry.NewMetrics(), zerolog.New(logs)))
+	srv := httptest.NewServer(server.NewAPI(&cfg, stores, local, &llm.Fake{}, telemetry.NewMetrics(), zerolog.New(logs)))
 	t.Cleanup(func() { srv.Close(); _ = stores.Close(context.Background()) })
 	return &env{t: t, cfg: &cfg, url: srv.URL, stores: stores, owner: owner, local: local, logs: logs}
 }
@@ -303,7 +304,7 @@ func TestRateLimitIsSharedAndPerUser(t *testing.T) {
 	acme := e.tenant("acme")
 	_, a := e.user(acme, "acme", "a", "member", 1)
 	_, b := e.user(acme, "acme", "b", "member", 1)
-	second := httptest.NewServer(server.NewAPI(e.cfg, e.stores, e.local, telemetry.NewMetrics(), zerolog.Nop()))
+	second := httptest.NewServer(server.NewAPI(e.cfg, e.stores, e.local, &llm.Fake{}, telemetry.NewMetrics(), zerolog.Nop()))
 	defer second.Close()
 	first := e.url
 	for i := range 3 {

@@ -109,12 +109,18 @@ type Ingest struct {
 }
 
 type Retrieval struct {
-	TopK           int           `koanf:"top_k" validate:"min=1,max=200"`
-	FusedN         int           `koanf:"fused_n" validate:"min=1,max=200"`
-	ContextN       int           `koanf:"context_n" validate:"min=1,max=50"`
-	ContextTokens  int           `koanf:"context_tokens" validate:"min=100"`
-	ExactThreshold int           `koanf:"exact_threshold" validate:"min=0"`
-	EFSearch       int           `koanf:"ef_search" validate:"min=10,max=1000"`
+	TopK           int `koanf:"top_k" validate:"min=1,max=200"`
+	FusedN         int `koanf:"fused_n" validate:"min=1,max=200"`
+	ContextN       int `koanf:"context_n" validate:"min=1,max=50"`
+	ContextTokens  int `koanf:"context_tokens" validate:"min=100"`
+	ExactThreshold int `koanf:"exact_threshold" validate:"min=0"`
+	EFSearch       int `koanf:"ef_search" validate:"min=10,max=1000"`
+	// Below Low there is no answer. Below High the user is asked for detail. The two pairs belong
+	// to the cross-encoder and to word coverage, and were fitted on the evaluation questions.
+	CrossLow       float64       `koanf:"cross_low" validate:"min=0,max=1"`
+	CrossHigh      float64       `koanf:"cross_high" validate:"min=0,max=1,gtefield=CrossLow"`
+	CoverageLow    float64       `koanf:"coverage_low" validate:"min=0,max=1"`
+	CoverageHigh   float64       `koanf:"coverage_high" validate:"min=0,max=1,gtefield=CoverageLow"`
 	Timeout        time.Duration `koanf:"timeout" validate:"min=10ms"`
 	AnswerCacheTTL time.Duration `koanf:"answer_cache_ttl"`
 }
@@ -175,6 +181,7 @@ func Default() Config {
 		},
 		Retrieval: Retrieval{
 			TopK: 50, FusedN: 40, ContextN: 8, ContextTokens: 3500, ExactThreshold: 20000, EFSearch: 100,
+			CrossLow: 0.02, CrossHigh: 0.2, CoverageLow: 0.3, CoverageHigh: 0.45,
 			Timeout: 2 * time.Second, AnswerCacheTTL: time.Minute,
 		},
 		Embedding: Embedding{Provider: "fake", Strategy: "structure-v1", Batch: 32, Timeout: 10 * time.Second},

@@ -297,7 +297,7 @@ func (b *builder) codes() {
 			p := b.add("support", fmt.Sprintf("codes-%s-%d", slug(g.name), part+1), fmt.Sprintf("%s error codes, part %d", g.name, part+1), sections...)
 			for i, s := range sections[:2] {
 				if i == 0 || part == 0 {
-					b.ask(ExactCode, "support", p, "What does error "+strings.TrimPrefix(s.Heading, "Error ")+" mean and what should I do?", s.Paras[0], "")
+					b.ask(ExactCode, "support", p, "What does error "+strings.TrimPrefix(s.Heading, "Error ")+" mean and what should I do?", s.Paras[0], table[i+1][1])
 				}
 			}
 		}

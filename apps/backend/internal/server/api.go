@@ -21,9 +21,11 @@ import (
 	"enterprise-rag-platform/backend/internal/lib/connector"
 	"enterprise-rag-platform/backend/internal/lib/embed"
 	"enterprise-rag-platform/backend/internal/lib/guard"
+	"enterprise-rag-platform/backend/internal/lib/llm"
 	"enterprise-rag-platform/backend/internal/lib/parse"
 	"enterprise-rag-platform/backend/internal/lib/queue"
 	"enterprise-rag-platform/backend/internal/lib/ratelimit"
+	"enterprise-rag-platform/backend/internal/lib/rerank"
 	"enterprise-rag-platform/backend/internal/lib/telemetry"
 	"enterprise-rag-platform/backend/internal/middleware"
 	"enterprise-rag-platform/backend/internal/router"
@@ -69,7 +71,7 @@ func (s *Stores) Health() *handler.Health {
 }
 
 // NewAPI builds the HTTP handler of the serving plane.
-func NewAPI(cfg *config.Config, s *Stores, verifier auth.Verifier, m *telemetry.Metrics, log zerolog.Logger) http.Handler {
+func NewAPI(cfg *config.Config, s *Stores, verifier auth.Verifier, provider llm.Provider, m *telemetry.Metrics, log zerolog.Logger) http.Handler {
 	identity := service.NewIdentity(s.DB)
 	return router.New(cfg, &middleware.Middleware{
 		Log: log, Metrics: m, Verifier: verifier, Resolver: identity,
@@ -78,6 +80,7 @@ func NewAPI(cfg *config.Config, s *Stores, verifier auth.Verifier, m *telemetry.
 		Health:    s.Health(),
 		Documents: &handler.Documents{Service: service.NewDocuments(s.DB, s.Blobs)},
 		Admin:     &handler.Admin{Identity: identity},
+		Questions: &handler.Questions{Service: service.NewQuestions(s.DB, NewRetriever(cfg, s, m), provider, cfg, m, time.Now)},
 	})
 }
 
@@ -88,6 +91,13 @@ func NewOps(s *Stores, m *telemetry.Metrics) http.Handler {
 	mux.Handle("GET /metrics", promhttp.HandlerFor(m.Registry, promhttp.HandlerOpts{}))
 	mux.Handle("/", health)
 	return mux
+}
+
+// NewRetriever builds hybrid search over PostgreSQL.
+func NewRetriever(cfg *config.Config, s *Stores, m *telemetry.Metrics) *service.Retriever {
+	embedders, _ := embed.FromConfig(cfg.Embedding)
+	index := &service.PostgresIndex{DB: s.DB, Config: cfg.Retrieval, Metrics: m, Now: time.Now}
+	return service.NewRetriever(s.DB, index, embedders, rerank.FromConfig(cfg.Rerank), cfg.Retrieval, m, time.Now)
 }
 
 // NewIngest builds the pipeline. Parsing runs in a child process unless configured inline.

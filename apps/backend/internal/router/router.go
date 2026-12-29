@@ -19,6 +19,7 @@ type Handlers struct {
 	Health    *handler.Health
 	Documents *handler.Documents
 	Admin     *handler.Admin
+	Questions *handler.Questions
 }
 
 func New(cfg *config.Config, mw *middleware.Middleware, h Handlers) *echo.Echo {
@@ -34,11 +35,18 @@ func New(cfg *config.Config, mw *middleware.Middleware, h Handlers) *echo.Echo {
 	}
 	e.GET("/livez", h.Health.Live)
 	e.GET("/readyz", h.Health.Ready)
+	e.GET("/docs", handler.Docs)
+	e.GET("/openapi.yaml", handler.OpenAPI)
 
 	api := e.Group("/api/v1", mw.Shed(), mw.Authenticate, mw.RateLimit)
 	small := echomw.BodyLimit(jsonBodyLimit)
 	// One extra megabyte covers the multipart envelope and the other fields.
 	large := echomw.BodyLimit(strconv.FormatInt(cfg.Limits.MaxUploadBytes+1<<20, 10))
+
+	api.POST("/questions", h.Questions.Ask, small)
+	api.GET("/conversations", handler.JSON(http.StatusOK, h.Questions.Conversations))
+	api.GET("/conversations/:id", handler.JSON(http.StatusOK, h.Questions.Messages))
+	api.POST("/messages/:id/feedback", handler.JSON(http.StatusNoContent, h.Questions.Feedback), small)
 
 	api.POST("/documents", h.Documents.Create, large)
 	api.GET("/documents", handler.JSON(http.StatusOK, h.Documents.List))

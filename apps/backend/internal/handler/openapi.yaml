@@ -1,0 +1,182 @@
+openapi: 3.1.0
+info:
+  title: Enterprise RAG Platform
+  version: 1.0.0
+  description: Questions and answers over internal documents, limited to what the caller may read.
+security: [{ bearer: [] }]
+paths:
+  /livez:
+    get: { summary: The process runs, security: [], responses: { "200": { description: Running } } }
+  /readyz:
+    get:
+      summary: Ready for traffic
+      security: []
+      responses: { "200": { description: Ready or degraded }, "503": { description: PostgreSQL is not reachable } }
+  /docs:
+    get: { summary: This page, security: [], responses: { "200": { description: HTML } } }
+  /openapi.yaml:
+    get: { summary: This specification, security: [], responses: { "200": { description: YAML } } }
+  /api/v1/questions:
+    post:
+      summary: Ask a question
+      description: >-
+        Streams the events meta, token, citation, and then done or error. Send "Accept: application/json"
+        to receive one JSON object instead.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [question]
+              properties:
+                question: { type: string, maxLength: 2000 }
+                conversation_id: { type: string, format: uuid, description: Continues a conversation }
+      responses:
+        "200":
+          description: The answer, or an honest "not found"
+          content:
+            text/event-stream: { schema: { type: string } }
+            application/json: { schema: { $ref: "#/components/schemas/Answer" } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /api/v1/conversations:
+    get:
+      summary: List your conversations, newest first
+      parameters: [{ $ref: "#/components/parameters/cursor" }, { $ref: "#/components/parameters/limit" }]
+      responses: { "200": { description: A page of conversations } }
+  /api/v1/conversations/{id}:
+    get:
+      summary: List the messages of your conversation, newest first
+      description: An answer is withheld when you can no longer read a document behind it.
+      parameters: [{ $ref: "#/components/parameters/id" }, { $ref: "#/components/parameters/cursor" }, { $ref: "#/components/parameters/limit" }]
+      responses: { "200": { description: A page of messages }, "404": { $ref: "#/components/responses/Error" } }
+  /api/v1/messages/{id}/feedback:
+    post:
+      summary: Rate an answer
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rating]
+              properties: { rating: { enum: [-1, 1] }, comment: { type: string, maxLength: 2000 } }
+      responses: { "204": { description: Saved }, "404": { $ref: "#/components/responses/Error" } }
+  /api/v1/documents:
+    get:
+      summary: List readable documents, newest first
+      parameters: [{ $ref: "#/components/parameters/cursor" }, { $ref: "#/components/parameters/limit" }]
+      responses: { "200": { description: A page of documents } }
+    post:
+      summary: Upload a document
+      description: Markdown, text, HTML, DOCX, or PDF with a text layer. Processing continues after the reply.
+      parameters: [{ name: Idempotency-Key, in: header, required: true, schema: { type: string, maxLength: 200 } }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, title, principals, classification]
+              properties:
+                file: { type: string, format: binary }
+                title: { type: string, maxLength: 300 }
+                principals: { type: array, items: { type: string }, description: "org:all, grp:<group> or usr:<id>" }
+                classification: { type: integer, minimum: 0, maximum: 3 }
+      responses: { "202": { description: Accepted }, "400": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
+  /api/v1/documents/{id}:
+    get:
+      summary: Show a document and its processing state
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      responses: { "200": { description: The document }, "404": { $ref: "#/components/responses/Error" } }
+    delete:
+      summary: Delete a document from every index
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      responses: { "204": { description: Deleted }, "404": { $ref: "#/components/responses/Error" } }
+  /api/v1/documents/{id}/content:
+    put:
+      summary: Upload a new version
+      description: The old version stays searchable until the new one is ready.
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      requestBody:
+        required: true
+        content: { multipart/form-data: { schema: { type: object, required: [file], properties: { file: { type: string, format: binary } } } } }
+      responses: { "202": { description: Accepted }, "404": { $ref: "#/components/responses/Error" } }
+  /api/v1/documents/{id}/acl:
+    put:
+      summary: Change who may read a document
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [principals, classification]
+              properties: { principals: { type: array, items: { type: string } }, classification: { type: integer, minimum: 0, maximum: 3 } }
+      responses: { "204": { description: Changed }, "404": { $ref: "#/components/responses/Error" } }
+  /api/v1/documents/{id}/versions/{version}/file:
+    get:
+      summary: Download an original file
+      parameters: [{ $ref: "#/components/parameters/id" }, { name: version, in: path, required: true, schema: { type: integer, minimum: 1 } }]
+      responses: { "200": { description: The file }, "404": { $ref: "#/components/responses/Error" } }
+  /api/v1/admin/failures:
+    get:
+      summary: List documents that failed processing (administrators)
+      parameters: [{ $ref: "#/components/parameters/cursor" }, { $ref: "#/components/parameters/limit" }]
+      responses: { "200": { description: A page of documents }, "403": { $ref: "#/components/responses/Error" } }
+  /api/v1/admin/failures/{id}/retry:
+    post:
+      summary: Process a failed document again
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      responses: { "204": { description: Queued }, "404": { $ref: "#/components/responses/Error" } }
+  /api/v1/admin/groups/{id}/members/{user}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+      - { name: user, in: path, required: true, schema: { type: string, format: uuid } }
+    put: { summary: Add a user to a group (administrators), responses: { "204": { description: Added }, "403": { $ref: "#/components/responses/Error" } } }
+    delete: { summary: Remove a user from a group (administrators), responses: { "204": { description: Removed }, "403": { $ref: "#/components/responses/Error" } } }
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer }
+  parameters:
+    id: { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    cursor: { name: cursor, in: query, schema: { type: string, format: uuid } }
+    limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+  responses:
+    Error:
+      description: The request failed. "Not found" also covers things that you may not see.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code, message, status]
+            properties: { code: { type: string }, message: { type: string }, status: { type: integer } }
+  schemas:
+    Answer:
+      type: object
+      properties:
+        message_id: { type: string, format: uuid }
+        conversation_id: { type: string, format: uuid }
+        trace_id: { type: string }
+        answer: { type: string }
+        status: { enum: [answered, not_found, needs_clarification, sources_only] }
+        degraded: { type: array, items: { type: string } }
+        usage: { type: object, properties: { input_tokens: { type: integer }, output_tokens: { type: integer } } }
+        citations:
+          type: array
+          items:
+            type: object
+            properties:
+              marker: { type: string }
+              document_id: { type: string, format: uuid }
+              title: { type: string }
+              version: { type: integer }
+              section: { type: string }
+              page: { type: integer }
+              excerpt: { type: string }
+              updated_at: { type: string, format: date-time }

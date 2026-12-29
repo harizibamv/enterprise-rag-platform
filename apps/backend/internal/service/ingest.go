@@ -495,7 +495,7 @@ func (s *Documents) Failures(ctx context.Context, u model.User, before uuid.UUID
 		page.Items, err = repository.FailedDocuments(ctx, tx, u, sets, before, limit+1)
 		return err
 	})
-	paginate(&page, limit)
+	paginate(&page, limit, documentID)
 	return page, err
 }
 

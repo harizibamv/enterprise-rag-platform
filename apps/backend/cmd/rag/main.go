@@ -21,6 +21,7 @@ import (
 	"enterprise-rag-platform/backend/internal/database"
 	"enterprise-rag-platform/backend/internal/lib/auth"
 	"enterprise-rag-platform/backend/internal/lib/embed"
+	"enterprise-rag-platform/backend/internal/lib/llm"
 	"enterprise-rag-platform/backend/internal/lib/parse"
 	"enterprise-rag-platform/backend/internal/lib/queue"
 	"enterprise-rag-platform/backend/internal/lib/telemetry"
@@ -36,6 +37,8 @@ const usage = `usage: rag <mode>
   migrate                     apply database migrations
   token --org=ORG --sub=USER  print a local development token
   seed                        create the demo company, users and documents
+  eval [--generation=N]       measure retrieval on the demo questions
+  index --action=ACTION       manage index generations: list or create
   corpus --out=DIR            write the synthetic documents to a folder
   parse FILENAME              internal: parse standard input
   health                      exit 0 when the local process is ready`
@@ -69,6 +72,10 @@ func run(ctx context.Context, args []string) error {
 	role := flags.String("role", "", "worker role")
 	org := flags.String("org", "", "organisation")
 	out := flags.String("out", "", "output folder")
+	action := flags.String("action", "", "index action")
+	strategy := flags.String("strategy", "", "chunking strategy")
+	generation := flags.Int64("generation", 0, "index generation")
+	asJSON := flags.Bool("json", false, "print JSON")
 	sub := flags.String("sub", "", "subject")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
@@ -86,6 +93,10 @@ func run(ctx context.Context, args []string) error {
 		return migrate(ctx, cfg, log)
 	case "seed":
 		return seed(ctx, cfg)
+	case "eval":
+		return evaluate(ctx, cfg, *generation, *asJSON, os.Stdout)
+	case "index":
+		return index(ctx, cfg, *action, *strategy, os.Stdout)
 	case "corpus":
 		if *out == "" {
 			return errors.New("--out is required")
@@ -170,7 +181,11 @@ func serve(ctx context.Context, cfg *config.Config, mode string) error {
 		if err != nil {
 			return fail(err)
 		}
-		api, err := server.StartHTTP(ctx, server.Address(cfg.Server.Port), server.NewAPI(cfg, stores, verifier, metrics, log),
+		provider, err := llm.FromConfig(cfg.LLM)
+		if err != nil {
+			return fail(err)
+		}
+		api, err := server.StartHTTP(ctx, server.Address(cfg.Server.Port), server.NewAPI(cfg, stores, verifier, provider, metrics, log),
 			cfg.Server.ReadTimeout, cfg.Server.WriteTimeout, cfg.Server.IdleTimeout)
 		if err != nil {
 			return fail(err)
