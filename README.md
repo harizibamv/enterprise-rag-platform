@@ -325,7 +325,3 @@ docs/             design, results, runbook, progress
 | `task load:fill`, `task load:ask` | load tests |
 
 Operation is described in [docs/RUNBOOK.md](docs/RUNBOOK.md).
-
-## Credits
-
-The architecture started from three diagrams by Akshay Shinde (@ConsciousRide). They are not included here, and all diagrams in this repository are my own. The service structure started from [go-boilerplate](LICENSE-go-boilerplate); the problems fixed in it are listed in [docs/PROGRESS.md](docs/PROGRESS.md).
